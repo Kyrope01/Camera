@@ -50,7 +50,7 @@ class PanoramaEngineExtraTest {
 
     @Test fun flatSweepLaysOutTwelveDots() {
         val e = engine()
-        e.startSweep(fullSphere = false)
+        e.startSweep(grid = false)
         assertTrue(e.isSweeping.value)
         val dots = e.guideDots.value
         assertEquals(12, dots.size)
@@ -64,12 +64,20 @@ class PanoramaEngineExtraTest {
         assertTrue(!e.isSweeping.value)
     }
 
-    @Test fun sphereSweepLaysOutFortyDotsAcrossPitchRows() {
+    @Test fun gigapixelGridLaysOutTwelveDotsInSnakeOrder() {
         val e = engine()
-        e.startSweep(fullSphere = true)
+        e.startSweep(grid = true)
         val dots = e.guideDots.value
-        assertEquals(40, dots.size)
-        assertEquals(listOf(0f, -30f, 30f, -60f, 60f), dots.map { it.targetPitch }.distinct())
+        assertEquals(12, dots.size)
+        assertEquals(listOf(0f, 15f, -15f), dots.map { it.targetPitch }.distinct())
+        assertEquals(-18f, dots[0].targetAngle)
+        assertEquals(0f, dots[0].targetPitch)
+        assertEquals(GuideDotState.CAPTURING, dots[0].state)
+        // Snake order keeps consecutive dots adjacent: row 2 runs right to left.
+        assertEquals(18f, dots[4].targetAngle)
+        assertEquals(-18f, dots[7].targetAngle)
+        // No analysis frame is seeded for a grid: stills come per dot.
+        assertEquals(0, e.frameCount.value)
         e.stopSweep()
     }
 
@@ -80,9 +88,7 @@ class PanoramaEngineExtraTest {
     }
 
     @Test fun wrapDegreesNormalizes() {
-        val m = PanoramaEngine::class.java.getDeclaredMethod("wrapDegrees", Float::class.javaPrimitiveType)
-            .apply { isAccessible = true }
-        fun w(d: Float) = m.invoke(engine(), d) as Float
+        fun w(d: Float) = PanoramaDotLayout.wrapDegrees(d)
         assertEquals(0f, w(360f)); assertEquals(0f, w(0f))
         assertEquals(-90f, w(270f)); assertEquals(90f, w(-270f))
         assertEquals(180f, w(180f)); assertEquals(-179f, w(181f))

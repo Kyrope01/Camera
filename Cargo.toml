@@ -1,79 +1,9 @@
 [workspace]
 members = [
-  "astronomy/src/main/rust",
-  "photos/src/main/rust",
-  "office/src/main/rust",
-  "weather/src/main/rust",
-  "pdf/src/main/rust",
   "camera/src/main/rust",
-  "maps/src/main/rust",
-  "networklocation/src/main/rust",
-  "euicc/src/main/rust",
-  "passwords/src/main/rust",
-  "appstore/src/main/rust",
-  "vpn/src/main/rust",
-  "library/e2ee-p2p/src/main/rust",
-  "library/e2ee-openpgp/src/main/rust",
-  "library/jni-http/src/main/rust",
-  "library/map/src/main/rust",
   "library/ml/src/main/rust",
   "library/vision/src/main/rust",
-  "measure/src/main/rust",
-  "communicate/src/main/rust",
-  "communicate/src/main/rust-mls",
-  "youpipe/src/main/rust",
-  "web/src/main/rust",
-  "share/src/main/rust",
-  "games/voxels/src/main/rust",
-  "games/kart/src/main/rust",
-  "library/avatar/src/main/rust",
-  "code/src/main/rust",
-  "library/tilecodec/src/main/rust",
-  "scripts/maps/dem_ingest",
-  "scripts/maps/gtfs_ingest",
-  "scripts/maps/mamaps_build",
-  "scripts/maps/osm_ingest",
-  "scripts/maps/tile_build",
-  "scripts/maps/wikidesc",
-  "scripts/networklocation/geodb_build",
-  "scripts/networklocation/wps_harvest",
-  "third_party/betocore/ldt/fuzz",
-  "third_party/betocore/ldt_np_adv/fuzz",
-  "third_party/betocore/np_adv/fuzz",
-  "third_party/betocore/ukey2_connections/fuzz",
-  "third_party/betocore/xts_aes/fuzz",
-  "third_party/om-file-format-sys",
-  "third_party/betocore/array_view",
-  "third_party/betocore/array_ref",
-  "third_party/betocore/sink",
-  "third_party/betocore/ldt_tbc",
-  "third_party/betocore/xts_aes",
-  "third_party/betocore/ldt",
-  "third_party/betocore/np_hkdf",
-  "third_party/betocore/ldt_np_adv",
-  "third_party/betocore/np_adv",
-  "third_party/betocore/rand_ext",
-  "third_party/betocore/test_helper",
-  "third_party/betocore/test_vector_hkdf",
-  "third_party/betocore/crypto_provider",
-  "third_party/betocore/crypto_provider_rustcrypto",
-  "third_party/betocore/crypto_provider_default",
-  "third_party/betocore/ukey2_rs",
-  "third_party/betocore/ukey2_proto",
-  "third_party/betocore/ukey2_connections",
 ]
-# `tilecodec` is a workspace root of its own, because it is consumed both by this
-# workspace's `map_renderer` cdylib and by the detached host tool
-# `scripts/maps/tile_build`. It lives inside this tree, so it has to be excluded
-# explicitly or cargo reports "multiple workspace roots found in the same workspace"
-# as soon as a member depends on it.
-# `personal/uniflix_strem` is likewise a workspace root of its own (see its
-# Cargo.toml), for a different reason: it lives under gitignored personal/ and
-# may not exist in a given checkout, and cargo has no conditional members — a
-# missing member fails resolution of the whole workspace. Excluded entries may
-# match nothing, so this keeps the root workspace resolvable with and without
-# personal/ present.
-exclude = ["library/tilecodec/src/main/rust", "personal/uniflix_strem/src/main/rust", "infra/agents"]
 resolver = "2"
 
 [workspace.package]

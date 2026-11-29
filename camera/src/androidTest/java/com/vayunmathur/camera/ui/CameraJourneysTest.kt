@@ -55,7 +55,7 @@ class CameraJourneysTest {
         val pkg = launch(device)
         tapText(device, "Portrait")
         device.wait(Until.findObject(By.text("Portrait")), TIMEOUT_MS)
-        tapText(device, "Sphere")
+        tapText(device, "Gigapixel")
         tapText(device, "Panorama")
         tapText(device, "Photo")
         assertNotNull(device.wait(Until.findObject(By.text("Photo")), TIMEOUT_MS))

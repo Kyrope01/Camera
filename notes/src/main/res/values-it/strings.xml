@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="app_name">Note</string>
-    <string name="title">Titolo</string>
-    <string name="drawing">Disegno</string>
-    <string name="add_image">Aggiungi immagine</string>
-    <string name="add_drawing">Aggiungi disegno</string>
-</resources>

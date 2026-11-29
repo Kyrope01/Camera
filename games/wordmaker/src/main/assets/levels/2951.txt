@@ -1,6 +1,0 @@
-I       P 
-RATE  PORT
-O R  P  I 
-N ATROPINE
-  I  E  T 
-  N  TIP  

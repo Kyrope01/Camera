@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="level">Rompicapo</string>
-    <string name="level_selector">Selezione rompicapo</string>
-    <string name="pack_selector">Selezione pacchetto</string>
-    <string name="next_level">Rompicapo successivo</string>
-</resources>

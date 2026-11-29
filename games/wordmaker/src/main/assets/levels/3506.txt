@@ -1,9 +1,0 @@
-T D       
-ACID C T T
-I A  I A I
-L LATTICED
-  E  A I A
-  C  D T L
-CATTLE    
- I E LID  
- D A      

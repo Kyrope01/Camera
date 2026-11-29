@@ -1,6 +1,0 @@
-     T    I
-POUT O T  N
-   OUTPOINT
-TOPO   U  O
-U  N ONTO  
-TIP        

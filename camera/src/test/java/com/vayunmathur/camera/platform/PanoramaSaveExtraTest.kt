@@ -44,7 +44,7 @@ class PanoramaSaveExtraTest {
 
     @Test fun resetClearsSweepStateAndRecyclesPendingFrame() {
         val engine = PanoramaEngine(context)
-        engine.startSweep(fullSphere = false)
+        engine.startSweep(grid = false)
         val pending = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
         engine.offerFrame(pending, 0)
         engine.reset()

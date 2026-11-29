@@ -1,9 +1,0 @@
-SELF      
-A  A      
-Y  B E   L
-   L A   A
-  FEASIBLY
-     I A  
-  FAIL S  
-  I  Y I  
-  B    LEA

@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="first_name">الاسم الأول</string>
-    <string name="last_name">اسم العائلة</string>
-    <string name="addresses">العناوين</string>
-    <string name="delete_account">حذف الحساب</string>
-</resources>

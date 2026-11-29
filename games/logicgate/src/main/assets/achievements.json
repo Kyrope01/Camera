@@ -1,9 +1,0 @@
-[
-  {"id": "lg2_first_circuit", "name": "First Light", "description": "Solve your first circuit"},
-  {"id": "lg2_basics", "name": "Gatekeeper", "description": "Finish the Basics chapter", "targetProgress": 6},
-  {"id": "lg2_routing", "name": "Router", "description": "Finish the Routing & buses chapter", "targetProgress": 5},
-  {"id": "lg2_arith", "name": "Arithmetician", "description": "Finish the Arithmetic chapter", "targetProgress": 8},
-  {"id": "lg2_memory", "name": "Total Recall", "description": "Finish the Memory chapter", "targetProgress": 6},
-  {"id": "lg2_computer", "name": "NAND to Computer", "description": "Run three programs on a computer you built from NAND"},
-  {"id": "lg2_three_stars_10", "name": "Efficiency Expert", "description": "Earn three stars on 10 levels", "targetProgress": 10}
-]

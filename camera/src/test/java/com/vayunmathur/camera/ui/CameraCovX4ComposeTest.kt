@@ -199,7 +199,7 @@ class CameraCovX4ComposeTest {
     @Test fun previewBoxWithoutSurfacePanoramaMode() {
         val viewModel = vm()
         viewModel.cameraModeMutable.value = CameraMode.PANORAMA
-        viewModel.panoramaEngine.startSweep(fullSphere = false)
+        viewModel.panoramaEngine.startSweep(grid = false)
         val state = stateFor(CameraMode.PANORAMA, viewModel)
         rule.setContent {
             BoxWithConstraints(Modifier.fillMaxSize()) {

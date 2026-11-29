@@ -22,29 +22,22 @@ import com.vayunmathur.camera.domain.PanoXmp
 import com.vayunmathur.camera.data.SafDocuments
 import com.vayunmathur.camera.data.SaveTarget
 
-/** Alignment state of one panorama guide dot. */
-enum class GuideDotState {
-    PENDING,
-    ALIGNING,
-    CAPTURING,
-    CAPTURED
-}
-
-/** A panorama sweep target at a given angle and pitch. */
-data class GuideDot(
-    val index: Int,
-    val targetAngle: Float,
-    val targetPitch: Float = 0f,
-    val state: GuideDotState
-)
-
-
 /**
- * Drives the panorama/photo-sphere sweep with a guide-dot system: the user aligns
- * the reticle to each target dot and a frame is captured when steady on it. Frames
- * are captured at full resolution, stored JPEG-compressed, and fed to the native
- * [StitchNative] Rust stitcher (OpenCV-free). Panorama and photo-sphere share the
- * exact same capture + stitch path; only the dot layout and GPano tag differ.
+ * Drives the panorama sweep with a guide-dot system: the user aligns the reticle to
+ * each target dot and a frame is captured when steady on it. Frames are stored
+ * JPEG-compressed and fed to the native [StitchNative] Rust stitcher (OpenCV-free).
+ * Dot state and the alignment decisions live in [PanoramaDotTracker] /
+ * [PanoramaDotLayout]; this class owns the frames, the native session and the
+ * output. Two layouts share the same capture + stitch path; only the dot grid, the
+ * frame source, and the output projection differ:
+ *
+ *  - flat ring (`grid = false`): 12 dots spaced 30° in yaw, frames sampled from the
+ *    analysis stream, equirectangular canvas cropped to a cylindrical band and
+ *    tagged as a GPano panorama;
+ *  - Gigapixel grid (`grid = true`): a 4×3 grid of *full-resolution stills*
+ *    requested from the camera, composited onto a rectilinear (perspective) canvas
+ *    at the sensor's native ratio — one very high resolution ordinary photo, with
+ *    no panoramic tagging.
  */
 class PanoramaEngine(private val context: Context) : SensorEventListener {
 
@@ -62,9 +55,6 @@ class PanoramaEngine(private val context: Context) : SensorEventListener {
 
     private val _sweepAngle = MutableStateFlow(0f)
     val sweepAngle = _sweepAngle.asStateFlow()
-
-    private val _guideDots = MutableStateFlow<List<GuideDot>>(emptyList())
-    val guideDots: StateFlow<List<GuideDot>> = _guideDots.asStateFlow()
 
     private val _currentAngle = MutableStateFlow(0f)
     val currentAngle: StateFlow<Float> = _currentAngle.asStateFlow()
@@ -84,7 +74,31 @@ class PanoramaEngine(private val context: Context) : SensorEventListener {
     private var angularVelocity = 0f
     private var pitchVelocity = 0f
 
-    private var sphereMode = false
+    /** True for a Gigapixel grid sweep (per-dot stills, perspective output). */
+    private var gridMode = false
+
+    /**
+     * Guide-dot state machine: the dot layout for this sweep, when a dot may be
+     * taken, and the single grid still allowed in flight. It is handed the
+     * engine's frame hooks so dot state and frame buffers each keep one owner.
+     */
+    private val tracker = PanoramaDotTracker(
+        captureFrame = { captureFrame() },
+        registerStill = { jpeg, yaw, pitch, roll -> registerStill(jpeg, yaw, pitch, roll) },
+        sweepActive = { _isSweeping.value },
+        onSweepComplete = { sweepFinished() },
+    )
+
+    /** The dot stream the overlay renders. */
+    val guideDots: StateFlow<List<GuideDot>> = tracker.guideDots
+
+    /**
+     * The Gigapixel grid's per-dot still source, wired by the camera owner.
+     * @see PanoramaDotTracker.stillRequester
+     */
+    var stillRequester: ((yawDeg: Float, pitchDeg: Float, rollDeg: Float, onDone: (ByteArray?) -> Unit) -> Unit)?
+        get() = tracker.stillRequester
+        set(value) { tracker.stillRequester = value }
 
     /**
      * Latest analysis frame for panorama capture, with the sensor rotation (degrees) needed
@@ -134,27 +148,21 @@ class PanoramaEngine(private val context: Context) : SensorEventListener {
      */
     var onSweepComplete: (() -> Unit)? = null
 
-    /** Sweep thresholds and capture constants for the panorama engine. */
+    /** Frame storage + native session constants; dot/angle policy lives in [PanoramaDotLayout]. */
     companion object {
-        /** Sweep-direction detection threshold; angle wrap half/full circle. */
-        private const val SWEEP_DIRECTION_MIN_ANGLE = 10f
-        private const val HALF_CIRCLE_DEGREES = 180f
-        private const val FULL_CIRCLE_DEGREES = 360f
         private const val FULL_CIRCLE_DEGREES_INT = 360
 
         // Frames are captured at full analysis resolution and stored
         // JPEG-compressed (decoded one at a time by the native stitcher).
         private const val JPEG_QUALITY = 92
-        // A frame is captured when the reticle is within this of a dot and steady.
-        private const val ALIGNMENT_THRESHOLD_DEGREES = 3f
-        private const val PITCH_THRESHOLD_DEGREES = 5f
-        private const val MAX_VELOCITY_DPS = 30f
-        // Safety auto-finish once a flat panorama has swept a full circle (+ margin).
-        private const val PANO_MAX_ANGLE = 380f
+
+        /** StitchNative projection ids: 0 = equirectangular ring, 1 = perspective grid. */
+        private const val PROJECTION_EQUIRECT = 0
+        private const val PROJECTION_PERSPECTIVE = 1
     }
 
-    fun startSweep(fullSphere: Boolean = false) {
-        sphereMode = fullSphere
+    fun startSweep(grid: Boolean = false) {
+        gridMode = grid
         accumulatedAngle = 0f
         accumulatedPitch = 0f
         accumulatedRoll = 0f
@@ -166,51 +174,27 @@ class PanoramaEngine(private val context: Context) : SensorEventListener {
         _sweepDirection.value = 0
         _currentAngle.value = 0f
         _currentPitch.value = 0f
-
-        // Guide-dot layout: a full-sphere grid (pitch rows) or a full horizontal ring.
-        val dots = if (fullSphere) {
-            var idx = 0
-            val result = mutableListOf<GuideDot>()
-            val rows = listOf(
-                0f to 30f,
-                -30f to 40f,
-                30f to 40f,
-                -60f to 72f,
-                60f to 72f
-            )
-            for ((pitch, yawStep) in rows) {
-                val count = (360f / yawStep).toInt()
-                for (i in 0 until count) {
-                    result.add(
-                        GuideDot(
-                            idx,
-                            i * yawStep,
-                            pitch,
-                            if (idx == 0) GuideDotState.CAPTURING else GuideDotState.PENDING
-                        )
-                    )
-                    idx++
-                }
-            }
-            result
-        } else {
-            // Full horizontal ring: 12 dots every 30° around the whole circle.
-            (0 until 12).map { i ->
-                GuideDot(i, i * 30f, 0f, if (i == 0) GuideDotState.CAPTURING else GuideDotState.PENDING)
-            }
-        }
-        _guideDots.value = dots
+        tracker.begin(grid)
 
         if (nativeHandle != 0L && StitchNative.isAvailable) StitchNative.free(nativeHandle)
-        nativeHandle = if (StitchNative.isAvailable) StitchNative.newSession(fullSphere) else 0L
+        nativeHandle = if (StitchNative.isAvailable) {
+            StitchNative.newSession(if (grid) PROJECTION_PERSPECTIVE else PROJECTION_EQUIRECT)
+        } else {
+            0L
+        }
         capturedFrames.clear()
 
-        // Seed with the starting frame, but only mark dot 0 captured if a frame was actually
-        // available: the analyzer may not have delivered one yet, and marking it captured with
-        // zero frames produced an empty sweep that could never complete.
-        captureFrame()
-        if (_frameCount.value > 0) {
-            updateDotState(0, GuideDotState.CAPTURED)
+        // Seed a flat sweep with the starting frame, but only mark dot 0 captured if
+        // a frame was actually available: the analyzer may not have delivered one
+        // yet, and marking it captured with zero frames produced an empty sweep that
+        // could never complete. A grid sweep takes stills per dot instead of sampling
+        // the preview, so dot 0 stays CAPTURING — a "start here" hint that any
+        // in-range dot can satisfy.
+        if (!grid) {
+            captureFrame()
+            if (_frameCount.value > 0) {
+                tracker.markCaptured(0)
+            }
         }
 
         _isSweeping.value = true
@@ -221,6 +205,9 @@ class PanoramaEngine(private val context: Context) : SensorEventListener {
 
     fun stopSweep() {
         _isSweeping.value = false
+        // A still still in flight is dropped by its own callback (the sweep is no
+        // longer active); releasing here frees the next sweep's first dot.
+        tracker.end()
         sensorManager.unregisterListener(this)
     }
 
@@ -300,70 +287,42 @@ class PanoramaEngine(private val context: Context) : SensorEventListener {
             _currentAngle.value = accumulatedAngle
             _sweepAngle.value = Math.abs(accumulatedAngle)
 
-            // Mirror the dot ring to match the sweep direction (flat pano only).
-            if (_sweepDirection.value == 0 && Math.abs(accumulatedAngle) > SWEEP_DIRECTION_MIN_ANGLE) {
+            // Mirror the dot ring to match the sweep direction (flat pano only: a
+            // grid's dots are two-sided around the centre, so mirroring gains nothing).
+            val turned = Math.abs(accumulatedAngle) > PanoramaDotLayout.SWEEP_DIRECTION_MIN_ANGLE
+            if (_sweepDirection.value == 0 && turned) {
                 val dir = if (accumulatedAngle > 0) 1 else -1
                 _sweepDirection.value = dir
-                if (dir == -1 && !sphereMode) {
-                    _guideDots.value = _guideDots.value.map { it.copy(targetAngle = -it.targetAngle) }
-                }
+                if (dir == -1 && !gridMode) tracker.mirrorAngles()
             }
 
-            checkDotAlignment()
+            tracker.tick(
+                accumulatedAngle, accumulatedPitch, accumulatedRoll,
+                angularVelocity, pitchVelocity,
+            )
         }
         lastTimestamp = timestamp
 
-        val allCaptured = _guideDots.value.all { it.state == GuideDotState.CAPTURED }
-        if (allCaptured || (!sphereMode && Math.abs(accumulatedAngle) > PANO_MAX_ANGLE)) {
-            stopSweep()
-            onSweepComplete?.invoke()
-        }
+        // A grid sweep can also finish from the last still's callback (its final
+        // dot resolves off the sensor thread), so the tracker owns the latch.
+        val overrun = !gridMode && Math.abs(accumulatedAngle) > PanoramaDotLayout.PANO_MAX_ANGLE
+        tracker.finishIfComplete(force = overrun)
+    }
+
+    /** The tracker's completion hook: stop listening, then let the owner stitch. */
+    private fun sweepFinished() {
+        stopSweep()
+        onSweepComplete?.invoke()
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
-    /** Capture the frame for the nearest aligned, steady dot; update dot states. */
-    private fun checkDotAlignment() {
-        val dots = _guideDots.value
-        val currentAng = accumulatedAngle
-        var captured = false
-
-        _guideDots.value = dots.map { dot ->
-            if (dot.state == GuideDotState.CAPTURED) return@map dot
-
-            val angleDiff = Math.abs(wrapDegrees(currentAng - dot.targetAngle))
-            val pitchDiff = Math.abs(accumulatedPitch - dot.targetPitch)
-            val withinCapture = angleDiff < ALIGNMENT_THRESHOLD_DEGREES && pitchDiff < PITCH_THRESHOLD_DEGREES
-            val withinAligning = angleDiff < ALIGNMENT_THRESHOLD_DEGREES * 2 && pitchDiff < PITCH_THRESHOLD_DEGREES * 2
-            val steadyEnough = Math.abs(angularVelocity) < MAX_VELOCITY_DPS &&
-                Math.abs(pitchVelocity) < MAX_VELOCITY_DPS
-
-            when {
-                withinCapture && steadyEnough && !captured -> {
-                    captureFrame()
-                    captured = true
-                    dot.copy(state = GuideDotState.CAPTURED)
-                }
-                withinCapture -> dot.copy(state = GuideDotState.CAPTURING)
-                withinAligning -> dot.copy(state = GuideDotState.ALIGNING)
-                dot.state != GuideDotState.PENDING -> dot.copy(state = GuideDotState.PENDING)
-                else -> dot
-            }
-        }
-    }
-
-    private fun updateDotState(index: Int, state: GuideDotState) {
-        _guideDots.value = _guideDots.value.map {
-            if (it.index == index) it.copy(state = state) else it
-        }
-    }
-
-    /** Smallest signed difference of an angle in degrees, normalized to (-180, 180]. */
-    private fun wrapDegrees(deg: Float): Float {
-        var d = deg % FULL_CIRCLE_DEGREES
-        if (d > HALF_CIRCLE_DEGREES) d -= FULL_CIRCLE_DEGREES
-        if (d < -HALF_CIRCLE_DEGREES) d += FULL_CIRCLE_DEGREES
-        return d
+    /** Appends an already-upright grid still and registers its pose with the stitcher. */
+    private fun registerStill(jpeg: ByteArray, yaw: Float, pitch: Float, roll: Float) {
+        capturedFrames.add(jpeg)
+        val handle = nativeHandle
+        if (handle != 0L && StitchNative.isAvailable) StitchNative.addFrame(handle, jpeg, yaw, pitch, roll)
+        _frameCount.value = _frameCount.value + 1
     }
 
     /**
@@ -381,7 +340,7 @@ class PanoramaEngine(private val context: Context) : SensorEventListener {
         _isStitching.value = true
         return withContext(Dispatchers.IO) {
             try {
-                Log.status("PanoramaEngine", "stitch start: frames=${_frameCount.value} sphere=$sphereMode")
+                Log.status("PanoramaEngine", "stitch start: frames=${_frameCount.value} grid=$gridMode")
                 val gpu = gpuStitch(handle)
                 if (gpu != null) {
                     gpu
@@ -437,34 +396,73 @@ class PanoramaEngine(private val context: Context) : SensorEventListener {
                 "canvas=${estimate.canvasW}x${estimate.canvasH} " +
                 "cams=${estimate.cams.size} frames=${capturedFrames.size}"
         )
-        val result = GpuStitcher.composite(estimate, capturedFrames)
+        val result = GpuStitcher.composite(estimate, capturedFrames, perspective = gridMode)
         if (result == null) {
             Log.status("PanoramaEngine", "GpuStitcher.composite returned null")
             return null
         }
         val tComp = System.currentTimeMillis()
-
-        val baos = ByteArrayOutputStream()
-        val ok = result.bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, baos)
-        val cw = result.bitmap.width
-        val ch = result.bitmap.height
-        result.bitmap.recycle()
-        if (!ok || cw <= 0 || ch <= 0) return null
-
-        val info = PanoInfo(
-            projectionType = if (sphereMode) "equirectangular" else "cylindrical",
-            fullWidth = result.fullWidth,
-            fullHeight = result.fullHeight,
-            croppedWidth = cw,
-            croppedHeight = ch,
-            croppedLeft = result.croppedLeft,
-            croppedTop = result.croppedTop,
-        )
+        val output = finishComposite(result) ?: return null
         Log.status(
             "PanoramaEngine",
-            "GPU stitch: estimate=${tReg - t0}ms composite=${tComp - tReg}ms -> ${cw}x$ch"
+            "GPU stitch: estimate=${tReg - t0}ms composite=${System.currentTimeMillis() - tComp}ms -> " +
+                "${output.second.croppedWidth}x${output.second.croppedHeight}"
         )
-        return Pair(baos.toByteArray(), info)
+        return output
+    }
+
+    /**
+     * Turns a composited canvas into saved JPEG bytes plus geometry. The grid
+     * canvas already sits at the sensor's native ratio, but cropping to the largest
+     * opaque content rect breaks that ratio and leaves the cut edges ragged, so a
+     * centered native-ratio rect is re-inscribed inside the *content* — cropping
+     * before the content rect would simply put the transparent margins back. The
+     * ratio's orientation comes from the canvas the stitcher chose rather than from
+     * the content rect, so the GPU and CPU paths frame the photo the same way even
+     * when a few grid corners came out empty. Consumes [result]'s bitmap.
+     */
+    private fun finishComposite(result: GpuStitcher.CompositeResult): Pair<ByteArray, PanoInfo>? {
+        var bitmap = result.bitmap
+        var cropLeft = result.croppedLeft
+        var cropTop = result.croppedTop
+        try {
+            if (gridMode) {
+                val base = if (result.fullWidth >= result.fullHeight) {
+                    PanoramaDotLayout.ASPECT_RATIO_4_3
+                } else {
+                    1.0 / PanoramaDotLayout.ASPECT_RATIO_4_3
+                }
+                val (ratioW, ratioH) = PanoramaDotLayout.inscribeAspect(bitmap.width, bitmap.height, base)
+                if (ratioW != bitmap.width || ratioH != bitmap.height) {
+                    val dx = (bitmap.width - ratioW) / 2
+                    val dy = (bitmap.height - ratioH) / 2
+                    val trimmed = Bitmap.createBitmap(bitmap, dx, dy, ratioW, ratioH)
+                    if (trimmed !== bitmap) {
+                        bitmap.recycle()
+                        bitmap = trimmed
+                    }
+                    cropLeft += dx
+                    cropTop += dy
+                }
+            }
+            val baos = ByteArrayOutputStream()
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, baos)) return null
+            val cw = bitmap.width
+            val ch = bitmap.height
+            if (cw <= 0 || ch <= 0 || baos.size() == 0) return null
+            val info = PanoInfo(
+                projectionType = if (gridMode) "perspective" else "cylindrical",
+                fullWidth = result.fullWidth,
+                fullHeight = result.fullHeight,
+                croppedWidth = cw,
+                croppedHeight = ch,
+                croppedLeft = cropLeft,
+                croppedTop = cropTop,
+            )
+            return Pair(baos.toByteArray(), info)
+        } finally {
+            runCatching { bitmap.recycle() }
+        }
     }
 
     /** CPU fallback: the full Rust stitcher. */
@@ -482,7 +480,7 @@ class PanoramaEngine(private val context: Context) : SensorEventListener {
         if (w <= 0 || h <= 0) return null
         Log.status("PanoramaEngine", "CPU stitch ok in ${System.currentTimeMillis() - t0}ms -> ${w}x$h")
         val info = PanoInfo(
-            projectionType = if (sphereMode) "equirectangular" else "cylindrical",
+            projectionType = if (gridMode) "perspective" else "cylindrical",
             fullWidth = w,
             fullHeight = h,
             croppedWidth = w,
@@ -498,9 +496,11 @@ class PanoramaEngine(private val context: Context) : SensorEventListener {
         info: PanoInfo,
         saveTarget: SaveTarget = SaveTarget.MediaStoreDefault,
     ): android.net.Uri? {
-        val prefix = if (sphereMode) "SPHERE" else "PANO"
+        // A Gigapixel grid is a rectilinear photo, not a panorama: GPano XMP would
+        // make viewers bend it like a 360 image, so it is written raw.
+        val prefix = if (gridMode) "GIGA" else "PANO"
         val name = "${prefix}_${MediaStoreSaver.timestamp()}.jpg"
-        val tagged = PanoXmp.injectXmp(jpeg, PanoXmp.buildGPanoXmp(info))
+        val tagged = if (gridMode) jpeg else PanoXmp.injectXmp(jpeg, PanoXmp.buildGPanoXmp(info))
         val treeUri = (saveTarget as? SaveTarget.SafTree)?.treeUri
         if (treeUri != null) {
             val doc = SafDocuments.createImageDoc(context.contentResolver, treeUri, name)
@@ -523,20 +523,25 @@ class PanoramaEngine(private val context: Context) : SensorEventListener {
     }
 
     fun reset() {
-        if (nativeHandle != 0L && StitchNative.isAvailable) StitchNative.free(nativeHandle)
-        nativeHandle = 0L
-        capturedFrames.clear()
-        _frameCount.value = 0
-        _sweepAngle.value = 0f
-        _isSweeping.value = false
-        _isStitching.value = false
-        _currentAngle.value = 0f
-        _currentPitch.value = 0f
-        _sweepDirection.value = 0
-        _guideDots.value = emptyList()
-        accumulatedPitch = 0f
-        accumulatedRoll = 0f
-        pitchVelocity = 0f
+        tracker.reset()
+        tracker.withLock {
+            // On the tracker's lock on purpose: a grid still that is finishing right
+            // now registers its frame with the native handle, so the handle must not
+            // be freed while that callback runs.
+            if (nativeHandle != 0L && StitchNative.isAvailable) StitchNative.free(nativeHandle)
+            nativeHandle = 0L
+            capturedFrames.clear()
+            _frameCount.value = 0
+            _sweepAngle.value = 0f
+            _isSweeping.value = false
+            _isStitching.value = false
+            _currentAngle.value = 0f
+            _currentPitch.value = 0f
+            _sweepDirection.value = 0
+            accumulatedPitch = 0f
+            accumulatedRoll = 0f
+            pitchVelocity = 0f
+        }
         // takeFrame() takes ownership; recycle whatever the analyzer left pending.
         val (pending, _) = takeFrame()
         if (pending != null && !pending.isRecycled) {

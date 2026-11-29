@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
-    <string name="level">Úloha</string>
-    <string name="level_selector">Výběr úlohy</string>
-    <string name="next_level">Další úloha</string>
-    <string name="pack_selector">Výběr balíčku</string>
-</resources>

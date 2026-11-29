@@ -1,9 +1,0 @@
-T   T  V 
-OUT O  E 
-E OUTVOTE
-  O E  O 
-VOTE     
-E        
-TOO      
-         
- TUT     

@@ -1,8 +1,0 @@
-          L
-      C C A
-    C A A B
-L  CALLABLE
-E L B L L L
-ACE A ALE  
-  ABLE     
-ALL        

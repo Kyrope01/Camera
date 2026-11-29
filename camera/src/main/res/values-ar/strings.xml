@@ -38,7 +38,7 @@
     <string name="mode_slo_mo">حركة بطيئة</string>
     <string name="mode_cinematic">سينمائي</string>
     <string name="mode_portrait">صورة شخصية</string>
-    <string name="mode_photosphere">صورة كروية</string>
+    <string name="mode_photosphere">جيجا بكسل</string>
     <string name="mode_timelapse">تصوير متسارع</string>
     <string name="add_esim">إضافة eSIM</string>
     <string name="no_app_to_add_esim">لا تطبيق يمكنه إضافة هذه eSIM</string>

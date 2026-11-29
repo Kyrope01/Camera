@@ -88,7 +88,7 @@ fn orthonormalize_snaps_scaled_rotation_back_to_rotation() {
 #[test]
 fn proj_backward_rejects_points_behind_camera() {
     let k = k_matrix(800.0, 320.0, 240.0);
-    let proj = Proj::new(&k, &Matrix3::identity(), 800.0).expect("proj");
+    let proj = Proj::new(&k, &Matrix3::identity(), 800.0, false).expect("proj");
     // Forward-map a source point, then confirm the antipodal sphere point
     // (u shifted by PI*scale) projects behind the camera.
     let (u, v) = proj.forward(320.0, 240.0);
@@ -100,7 +100,7 @@ fn proj_backward_rejects_points_behind_camera() {
 fn proj_forward_backward_round_trips_off_centre() {
     let k = k_matrix(700.0, 320.0, 240.0);
     let r = rodrigues_to_mat(Vector3::new(0.05, 0.1, 0.0));
-    let proj = Proj::new(&k, &r, 700.0).expect("proj");
+    let proj = Proj::new(&k, &r, 700.0, false).expect("proj");
     for &(x, y) in &[(100.0, 80.0), (500.0, 400.0), (320.0, 240.0), (40.0, 440.0)] {
         let (u, v) = proj.forward(x, y);
         let (bx, by) = proj.backward(u, v).expect("front-facing round trip");
@@ -112,13 +112,13 @@ fn proj_forward_backward_round_trips_off_centre() {
 #[test]
 fn proj_new_rejects_singular_k() {
     let singular = Matrix3::new(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-    assert!(Proj::new(&singular, &Matrix3::identity(), 100.0).is_none());
+    assert!(Proj::new(&singular, &Matrix3::identity(), 100.0, false).is_none());
 }
 
 #[test]
 fn warped_bounds_of_identity_camera_are_finite_and_ordered() {
     let k = k_matrix(400.0, 50.0, 40.0);
-    let (u0, v0, u1, v1) = warped_bounds(100, 80, &k, &Matrix3::identity(), 400.0).expect("bounds");
+    let (u0, v0, u1, v1) = warped_bounds(100, 80, &k, &Matrix3::identity(), 400.0, false).expect("bounds");
     assert!(u0 <= u1 && v0 <= v1);
     assert!(u0.is_finite() && v0.is_finite() && u1.is_finite() && v1.is_finite());
     // The tile must cover roughly the source extent (within a border walk's
@@ -137,7 +137,7 @@ fn warp_one_identity_camera_preserves_centre_colour() {
     }
     img.set(16, 12, [1, 2, 3, 255]);
     let k = k_matrix(200.0, 16.0, 12.0);
-    let tile = warp_one(&img, &k, &Matrix3::identity(), 200.0).expect("warp");
+    let tile = warp_one(&img, &k, &Matrix3::identity(), 200.0, false, None).expect("warp");
     assert!(tile.img.w > 0 && tile.img.h > 0);
     // The tile centre maps back near the source centre.
     let c = tile.img.get(tile.img.w / 2, tile.img.h / 2);
@@ -161,7 +161,7 @@ fn warp_one_identity_camera_preserves_centre_colour() {
 fn warp_one_transparent_source_yields_no_opaque_pixels() {
     let img = Rgba::new(16, 16); // all alpha 0
     let k = k_matrix(200.0, 8.0, 8.0);
-    let tile = warp_one(&img, &k, &Matrix3::identity(), 200.0).expect("warp runs");
+    let tile = warp_one(&img, &k, &Matrix3::identity(), 200.0, false, None).expect("warp runs");
     assert!(tile.img.px.chunks_exact(4).all(|p| p[3] == 0), "no coverage from transparent source");
 }
 

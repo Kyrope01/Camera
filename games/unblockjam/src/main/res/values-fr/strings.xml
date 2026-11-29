@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="next_level">Puzzle suivant</string>
-    <string name="level_selector">Sélection de puzzles</string>
-    <string name="level">Puzzle</string>
-    <string name="pack_selector">Sélection de packs</string>
-</resources>

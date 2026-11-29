@@ -1,8 +1,0 @@
-C DOCK    
-O O O     
-ROCKY     
-D K    C  
-  Y  Y ODD
-  A  ADD A
- CROAK   D
-  D       

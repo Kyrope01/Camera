@@ -1,9 +1,0 @@
-       DISC
-    S A  I 
-  CAPSIZED 
-  A A D  E 
-D P C E    
-A S E      
-I I        
-SIZE       
-  E        

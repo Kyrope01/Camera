@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-
-    <style name="Theme.Web" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowSoftInputMode">stateUnchanged</item>
-        <item name="android:isLightTheme">false</item>
-    </style>
-
-</resources>

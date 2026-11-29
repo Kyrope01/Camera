@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
-    <string name="level">Puzzle</string>
-    <string name="level_selector">Wybór puzzli</string>
-    <string name="pack_selector">Wybór pakietu</string>
-    <string name="next_level">Następny puzzle</string>
-</resources>

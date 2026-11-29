@@ -1,6 +1,0 @@
-   HIP     
-   U       
-SPIN S  N  
-U  GUNSHIP 
-N    U  G  
-   HUG  HIS

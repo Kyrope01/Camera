@@ -58,7 +58,7 @@ class CameraCovW3Wave8Test {
 
     @Test fun sweepThenStitchDegradesWithoutRegistrableFrames() = runBlocking<Unit> {
         val engine = PanoramaEngine(context)
-        engine.startSweep(fullSphere = false)
+        engine.startSweep(grid = false)
         engine.offerFrame(Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888), 0)
         engine.onSensorChanged(gyroEvent(1_000_000_000L, 0f, 0f, 0f))
         engine.onSensorChanged(gyroEvent(2_000_000_000L, 0f, 0f, 0f))
@@ -84,11 +84,20 @@ class CameraCovW3Wave8Test {
         assertTrue(true)
     }
 
-    @Test fun fullSphereSweepLayoutAndReset() {
+    @Test fun gigapixelGridSweepLayoutAndReset() {
         val engine = PanoramaEngine(context)
-        engine.startSweep(fullSphere = true)
-        assertTrue(engine.guideDots.value.size > 12, "sphere grid has rows of dots")
+        engine.startSweep(grid = true)
+        val dots = engine.guideDots.value
+        assertEquals(12, dots.size, "4 yaw columns × 3 pitch rows")
+        // Level row first, left to right; the next row snakes back.
+        assertEquals(listOf(-18f, -6f, 6f, 18f), dots.take(4).map { it.targetAngle })
+        assertEquals(listOf(18f, 6f, -6f, -18f), dots.slice(4..7).map { it.targetAngle })
+        assertEquals(listOf(0f, 15f, -15f), dots.map { it.targetPitch }.distinct())
+        assertEquals(GuideDotState.CAPTURING, dots[0].state, "first dot is the start-here hint")
+        assertTrue(dots.drop(1).all { it.state == GuideDotState.PENDING })
         assertTrue(engine.isSweeping.value)
+        // A grid takes stills, never the preview: nothing is seeded at start.
+        assertEquals(0, engine.frameCount.value)
         engine.stopSweep()
         engine.reset()
         assertEquals(0, engine.frameCount.value)

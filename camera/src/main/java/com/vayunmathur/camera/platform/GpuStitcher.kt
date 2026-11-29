@@ -54,6 +54,13 @@ object GpuStitcher {
     private const val SHORT_BYTES = 2
     /** Fullscreen-triangle vertex count for the normalization pass. */
     private const val FULLSCREEN_TRIANGLE_VERTICES = 3
+    /**
+     * Decode cap for per-frame source textures: full-res stills (up to 48 MP)
+     * decode to ≤4096 px per side — comfortably above their footprint on the
+     * compose canvas, but small enough to bound decode + VRAM spikes. UVs are
+     * normalized, so any sample size maps the same content.
+     */
+    private const val MAX_FRAME_TEXTURE_DIM = 4096
 
     private const val EGL_OPENGL_ES3_BIT = 0x0040
 
@@ -124,11 +131,13 @@ object GpuStitcher {
 
     /**
      * Composite the kept frames on the GPU. [frames] is indexed by the frame's
-     * original capture index (matching [FrameCam.originalIndex]). Returns null
-     * on any GL/EGL failure or unsupported capability so the caller falls back
-     * to the CPU stitcher.
+     * original capture index (matching [FrameCam.originalIndex]). [perspective]
+     * selects the output geometry: false = equirectangular (flat panorama),
+     * true = rectilinear (Gigapixel grid — plain-photo output, no seam wrap).
+     * Returns null on any GL/EGL failure or unsupported capability so the
+     * caller falls back to the CPU stitcher.
      */
-    fun composite(estimate: Estimate, frames: List<ByteArray>): CompositeResult? {
+    fun composite(estimate: Estimate, frames: List<ByteArray>, perspective: Boolean = false): CompositeResult? {
         var gl: GlEnv? = null
         return try {
             gl = GlEnv.create()
@@ -136,7 +145,7 @@ object GpuStitcher {
                 Log.status(TAG, "EGL/GLES init failed or float FBO unsupported; cannot composite")
                 return null
             }
-            gl.render(estimate, frames)
+            gl.render(estimate, frames, perspective)
         } catch (t: IllegalStateException) {
             Log.error(TAG, "composite failed", t)
             null
@@ -148,8 +157,14 @@ object GpuStitcher {
         }
     }
 
-    /** Forward spherical map for one source pixel (mirrors Rust `Proj::forward`). */
-    private fun forward(cam: FrameCam, scale: Double, x: Double, y: Double): DoubleArray {
+    /**
+     * Forward map for one source pixel (mirrors Rust `Proj::forward`).
+     * `perspective = false`: spherical/equirectangular (u = scale·atan2,
+     * v = scale·(π − acos)). `perspective = true`: rectilinear pinhole —
+     * u = scale·X/Z, v = scale·Y/Z, the same mapping a sensor performs, so
+     * the composite reads like a single high-MP photo.
+     */
+    private fun forward(cam: FrameCam, scale: Double, x: Double, y: Double, perspective: Boolean): DoubleArray {
         // K^-1 * [x,y,1] with K = [[f,0,ppx],[0,f,ppy],[0,0,1]], aspect = 1.
         val a = (x - cam.ppx) / cam.focal
         val b = (y - cam.ppy) / cam.focal
@@ -158,6 +173,14 @@ object GpuStitcher {
         val px = r[0] * a + r[1] * b + r[2] * c
         val py = r[3] * a + r[4] * b + r[5] * c
         val pz = r[6] * a + r[7] * b + r[8] * c
+        if (perspective) {
+            // Rays at/behind the output plane would be infinite; the grid's
+            // cameras all face forward, so this only ever guards degenerate
+            // poses — clamp so a stray vertex lands far off-canvas instead
+            // of producing NaN in the mesh.
+            val z = if (pz > 1e-6) pz else 1e-6
+            return doubleArrayOf(scale * px / z, scale * py / z)
+        }
         val u = scale * atan2(px, pz)
         val denom = sqrt(px * px + py * py + pz * pz)
         val ww = if (denom > 1e-12) (py / denom).coerceIn(-1.0, 1.0) else 0.0
@@ -178,11 +201,11 @@ object GpuStitcher {
         private var outTex = 0
         private var outFbo = 0
 
-        fun render(est: Estimate, frames: List<ByteArray>): CompositeResult? {
+        fun render(est: Estimate, frames: List<ByteArray>, perspective: Boolean): CompositeResult? {
             val cap = textureCap(est) ?: return null
             if (!setupAccumulation(est)) return null
             if (!setupPrograms()) return null
-            val drawn = accumulateAndDisableBlend(est, frames, cap)
+            val drawn = accumulateAndDisableBlend(est, frames, cap, perspective)
             if (drawn == 0) return null
             if (!setupNormalization(est)) return null
             return readbackCropped(est)
@@ -196,8 +219,13 @@ object GpuStitcher {
         }
 
         /** Accumulates frames, then disables blending and returns the drawn count. */
-        private fun accumulateAndDisableBlend(est: Estimate, frames: List<ByteArray>, cap: Int): Int {
-            val drawn = accumulateFrames(est, frames, cap)
+        private fun accumulateAndDisableBlend(
+            est: Estimate,
+            frames: List<ByteArray>,
+            cap: Int,
+            perspective: Boolean
+        ): Int {
+            val drawn = accumulateFrames(est, frames, cap, perspective)
             GLES20.glDisable(GLES20.GL_BLEND)
             return drawn
         }
@@ -240,10 +268,12 @@ object GpuStitcher {
         }
 
         /**
-         * Draws every frame's warp mesh (at ±one full-circle X offset for seam
-         * handling) into the accumulation buffer. Returns the drawn frame count.
+         * Draws every frame's warp mesh into the accumulation buffer.
+         * Equirect canvases draw at ±one full-circle X offset for seam
+         * handling; perspective canvases have no wrap and draw once.
+         * Returns the drawn frame count.
          */
-        private fun accumulateFrames(est: Estimate, frames: List<ByteArray>, cap: Int): Int {
+        private fun accumulateFrames(est: Estimate, frames: List<ByteArray>, cap: Int, perspective: Boolean): Int {
             val indices = buildIndexBuffer()
             val indexCount = GRID * GRID * 6
             GLES30.glUseProgram(warpProgram)
@@ -256,14 +286,21 @@ object GpuStitcher {
             // x. Drawing each frame at {0, +circle, -circle} lets a frame crossing
             // the ±180° meridian appear on both canvas edges; copies that fall
             // outside the viewport are clipped, so a sub-360° pano is unaffected.
-            val circleNdc = (2.0 * Math.PI * est.scale / est.canvasW * 2.0).toFloat()
-            val xOffsets = floatArrayOf(0f, circleNdc, -circleNdc)
+            // Perspective output is not periodic — a single draw at 0.
+            val xOffsets = if (perspective) {
+                floatArrayOf(0f)
+            } else {
+                val circleNdc = (2.0 * Math.PI * est.scale / est.canvasW * 2.0).toFloat()
+                floatArrayOf(0f, circleNdc, -circleNdc)
+            }
 
             var drawn = 0
             for (cam in est.cams) {
-                if (drawFrame(est, cam, frames, cap, indices, indexCount, uGain, uFeather, uTex, uXOffset, xOffsets)) {
-                    drawn++
-                }
+                val ok = drawFrame(
+                    est, cam, frames, cap, indices, indexCount,
+                    uGain, uFeather, uTex, uXOffset, xOffsets, perspective,
+                )
+                if (ok) drawn++
             }
             return drawn
         }
@@ -280,13 +317,14 @@ object GpuStitcher {
             uFeather: Int,
             uTex: Int,
             uXOffset: Int,
-            xOffsets: FloatArray
+            xOffsets: FloatArray,
+            perspective: Boolean
         ): Boolean {
             val jpeg = frames.getOrNull(cam.originalIndex) ?: return false
             val tex = uploadFrame(jpeg, cap) ?: return false
             try {
                 bindFrameTexture(tex, uTex, uGain, uFeather, cam)
-                drawMesh(est, cam, indices, indexCount, uXOffset, xOffsets)
+                drawMesh(est, cam, indices, indexCount, uXOffset, xOffsets, perspective)
                 return true
             } finally {
                 val t = intArrayOf(tex)
@@ -320,9 +358,10 @@ object GpuStitcher {
             indices: ShortBuffer,
             indexCount: Int,
             uXOffset: Int,
-            xOffsets: FloatArray
+            xOffsets: FloatArray,
+            perspective: Boolean
         ) {
-            val verts = buildFrameMesh(est, cam)
+            val verts = buildFrameMesh(est, cam, perspective)
             bindPositionAttribs(verts)
 
             for (off in xOffsets) {
@@ -389,8 +428,12 @@ object GpuStitcher {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            // Also cap at MAX_FRAME_TEXTURE_DIM: full-res stills are far larger
+            // than their footprint on the canvas, and decoding them at native
+            // size spikes both the Java heap and VRAM for no visible gain.
+            val texCap = minOf(cap, MAX_FRAME_TEXTURE_DIM)
             var sample = 1
-            while (bounds.outWidth / sample > cap || bounds.outHeight / sample > cap) sample *= 2
+            while (bounds.outWidth / sample > texCap || bounds.outHeight / sample > texCap) sample *= 2
             val opts = BitmapFactory.Options().apply { inSampleSize = sample }
             val bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts) ?: return null
             // UVs are normalized, so a downsampled texture samples the same content;
@@ -403,17 +446,19 @@ object GpuStitcher {
 
         /**
          * Build a GRID×GRID warp mesh: interleaved [ndcX, ndcY, u, v] per vertex.
-         * Each vertex's `u` is unwrapped relative to the frame center so a frame
-         * that straddles the ±180° seam stays horizontally continuous (no torn
-         * triangle). The seam wrap itself is handled by drawing the mesh at ±one
-         * full-circle X offset (see the draw loop).
+         * On equirect canvases each vertex's `u` is unwrapped relative to the
+         * frame center so a frame that straddles the ±180° seam stays
+         * horizontally continuous (no torn triangle); the wrap itself is
+         * handled by drawing the mesh at ±one full-circle X offset (see the
+         * draw loop). Perspective canvases are not periodic: no unwrap, single
+         * draw — `period` stays 0 and the unwrap branch is skipped.
          */
-        private fun buildFrameMesh(est: Estimate, cam: FrameCam): FloatBuffer {
+        private fun buildFrameMesh(est: Estimate, cam: FrameCam, perspective: Boolean): FloatBuffer {
             val cols = GRID + 1
             val data = FloatArray(cols * cols * 4)
-            val period = 2.0 * Math.PI * est.scale // u span of a full 360° circle
+            val period = if (perspective) 0.0 else 2.0 * Math.PI * est.scale // u span of a full 360° circle
             // Reference u at the frame center — vertices unwrap toward this.
-            val refU = forward(cam, est.scale, cam.ppx, cam.ppy)[0]
+            val refU = forward(cam, est.scale, cam.ppx, cam.ppy, perspective)[0]
             var p = 0
             for (j in 0..GRID) {
                 val b = j.toFloat() / GRID
@@ -423,7 +468,7 @@ object GpuStitcher {
                     // normalized so a downsampled texture samples the same content).
                     val sx = a.toDouble() * (cam.ppx * 2.0)
                     val sy = b.toDouble() * (cam.ppy * 2.0)
-                    val uv = forward(cam, est.scale, sx, sy)
+                    val uv = forward(cam, est.scale, sx, sy, perspective)
                     var u = uv[0]
                     if (period > 0.0) u -= period * Math.round((u - refU) / period)
                     val outX = u - est.u0

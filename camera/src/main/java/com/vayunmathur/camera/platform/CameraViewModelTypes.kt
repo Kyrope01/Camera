@@ -14,6 +14,10 @@ import kotlin.math.roundToInt
  * stream (stock-camera style, and the pre-Camera2-removal CameraX
  * behaviour — the old app never had a QR mode either), surfacing the
  * shared result chip without blocking the shutter.
+ *
+ * Both stitched modes — `PANORAMA` (flat sweep) and `PHOTOSPHERE` (the
+ * Gigapixel grid; the name is kept because it is the wire token the Wear
+ * protocol exchanges with paired watch builds) — lock zoom to 1x.
  */
 enum class CameraMode { PHOTO, PORTRAIT, PANORAMA, PHOTOSPHERE, VIDEO, SLOW_MO, TIMELAPSE, CINEMATIC }
 /** Flash behaviour for still capture. */
