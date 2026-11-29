@@ -4,10 +4,15 @@ name: Build Camera APK
 # requests, and on demand from the Actions tab. The APK is published as a
 # workflow artifact: Actions -> the run -> "Artifacts" -> `camera-dev-apk`.
 #
-# Toolchain versions below mirror the repo — NDK from
+# Toolchain versions mirror the repo — NDK from
 # build-logic/src/main/kotlin/NdkVersion.kt, Rust from rust-toolchain.toml,
 # compileSdk 37.1 / Java 21 from build-logic/common-conventions-*.gradle.kts.
 # Bump them together with those files.
+#
+# The build step pipes Gradle through `tee` so the "Report build result" step can
+# turn the failure into check annotations (What went wrong, `e:` Kotlin errors,
+# `error[E…]` Rust errors, OOM/disk signals) and attach the full log as the
+# `gradle-build-log` artifact — useful when the inline log is hard to read.
 
 on:
   push:
@@ -16,6 +21,19 @@ on:
       - "metadata_data/**"
   pull_request:
   workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch / tag / SHA to build (empty = the branch you dispatched from)"
+        required: false
+        type: string
+        default: ""
+      clean:
+        description: "Ignore the Gradle build cache and rerun every task"
+        required: false
+        type: boolean
+        default: false
+
+run-name: Build APK (${{ github.event.inputs.ref || github.ref_name }})
 
 permissions:
   contents: read
@@ -28,6 +46,7 @@ env:
   NDK_VERSION: 29.0.14206865
   RUST_TOOLCHAIN: "1.97.0"
   RUST_ANDROID_TARGETS: aarch64-linux-android,armv7-linux-androideabi
+  BUILD_LOG: /tmp/gradle-build.log
 
 jobs:
   build:
@@ -38,6 +57,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          # Empty for push / pull_request: the triggering commit is used.
+          ref: ${{ github.event.inputs.ref || github.ref }}
 
       - name: Set up JDK 21
         uses: actions/setup-java@v6
@@ -45,14 +67,32 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      # Exports ANDROID_HOME and installs cmdline-tools; the packages below are
-      # what this repo actually needs. Platform/build-tools failures are only a
-      # warning (AGP auto-downloads missing components once the licenses are
-      # accepted), but the NDK is fatal: the Rust crates link with its clang
-      # wrappers and its shader-tools/glslc.
+      # A fresh runner leaves ~14 GB free; the NDK plus the Rust/Gradle caches
+      # for this repo can eat most of it, and "No space left on device" then
+      # shows up as an opaque build failure. Drop the images' unused tooling.
+      - name: Reclaim runner disk
+        run: |
+          for path in \
+            /usr/share/dotnet \
+            /usr/local/share/powershell \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/lib/android/sdk/emulator \
+            /usr/local/lib/android/sdk/system-images \
+            /usr/local/lib/android/sdk/sources \
+            /usr/local/lib/android/sdk/ndk-bundle
+          do
+            sudo rm -rf "$path" || true
+          done
+          df -h "$GITHUB_WORKSPACE" | tail -n 2
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
+      # ANDROID_HOME must resolve for RustNative.kt, which finds the NDK at
+      # $ANDROID_HOME/ndk/<NDK_VERSION> and its clang wrappers + glslc there;
+      # a missing NDK fails the Rust tasks with a misleading linker error.
+      # Platform/build-tools failures are only a warning: AGP downloads missing
+      # components itself once the licenses are accepted.
       - name: Install platform, build-tools and the pinned NDK
         run: |
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
@@ -63,9 +103,10 @@ jobs:
             "build-tools;37.0.0" \
             "build-tools;36.0.0"
           do
-            sdkmanager "$pkg" || echo "::warning::sdkmanager failed for $pkg (AGP may fetch it itself)"
+            sdkmanager --install "$pkg" --no-progress > /dev/null \
+              || echo "::warning::sdkmanager failed for $pkg (AGP may fetch it itself)"
           done
-          sdkmanager "ndk;${NDK_VERSION}"
+          sdkmanager --install "ndk;${NDK_VERSION}" --no-progress
           test -x "$ANDROID_HOME/ndk/$NDK_VERSION/shader-tools/linux-x86_64/glslc" \
             || { echo "::error::NDK $NDK_VERSION (with glslc) is missing"; exit 1; }
 
@@ -81,31 +122,118 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
-            ~/.cargo/git/db
+            ~/.cargo/git.db
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
           restore-keys: cargo-${{ runner.os }}-
 
-      # Gradle wrapper + build cache; the cross-compiled Rust .so files and the
-      # Kotlin/Compose outputs come out of the Gradle cache on warm runners.
       - name: Set up Gradle with caching
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Build dev APK
-        run: ./gradlew :camera:assembleDev --stacktrace
-
-      - name: Record APK info in the job summary
+      # gradle.properties sizes the daemon for a workstation (8 GB heap, 48 R8
+      # workers); a 4-core runner with 16 GB and no swap OOM-kills that mix
+      # mid-build. Cap the heaps, bound R8's threads, and add swap as a floor.
+      - name: Tune JVM memory for the runner and add swap
         run: |
-          out=camera/build/outputs/apk
-          {
-            echo "## camera dev APK"
-            echo
-            if [ -d "$out" ]; then
-              find "$out" -name '*.apk' -printf '- `%p` (%s bytes)\n'
-              find "$out" -name '*.apk' -exec sha256sum {} +
-            else
-              echo "no APK under $out — the build produced nothing"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          if ! swapon --show | grep -q .; then
+            sudo fallocate -l 8G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=8192
+            sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile || true
+          fi
+          free -m | head -n 2
+          echo "GRADLE_JVMARGS=-Xmx4g -XX:MaxMetaspaceSize=768m" >> "$GITHUB_ENV"
+          echo "KOTLIN_DAEMON_JVMARGS=-Xmx1024m" >> "$GITHUB_ENV"
+
+      - name: Build dev APK
+        run: |
+          set +e
+          extra=""
+          [ "${{ github.event.inputs.clean }}" = "true" ] && extra="--no-build-cache --rerun-tasks"
+          ./gradlew :camera:assembleDev \
+            --console=plain --stacktrace --continue \
+            -Dorg.gradle.jvmargs="$GRADLE_JVMARGS" \
+            -Dkotlin.daemon.jvm.options="$KOTLIN_DAEMON_JVMARGS" \
+            -Pandroid.r8.maxWorkers=4 --max-workers=3 \
+            $extra 2>&1 | tee "$BUILD_LOG"
+          code=${PIPESTATUS[0]}
+          set -e
+          printf 'GRADLE_EXIT=%s\n' "$code" > /tmp/gradle-exit.env
+          exit "$code"
+
+      - name: Report build result
+        if: always()
+        run: |
+          [ -f /tmp/gradle-exit.env ] || printf 'GRADLE_EXIT=0\n' > /tmp/gradle-exit.env
+          # shellcheck disable=SC1091
+          . /tmp/gradle-exit.env
+          export GRADLE_EXIT
+          df -h "$GITHUB_WORKSPACE" | tail -n 1 | tr -s ' ' | sed -e 's/%/%25/g' -e 's/^/::notice::disk /'
+          free -m | awk 'NR==2{printf "::notice::mem used=%sMB total=%sMB\n", $3, $2}'
+          cat > /tmp/report.py <<'PYEOF'
+          import os, re
+
+          log = os.environ.get("BUILD_LOG", "/tmp/gradle-build.log")
+          try:
+              txt = open(log, errors="ignore").read()
+          except OSError:
+              txt = ""
+          code = os.environ.get("GRADLE_EXIT", "?")
+          summary = os.environ.get("GITHUB_STEP_SUMMARY", "")
+
+
+          def ann(level, msg, limit=1400):
+              """Emit a workflow command; GitHub keeps the first 10 per check run."""
+              flat = " ".join(str(msg).split())[:limit]
+              flat = flat.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::{level}::{flat}")
+
+
+          if code == "0":
+              ann("notice", "camera dev APK built successfully")
+          else:
+              ann("error", f"gradle exited {code}")
+              m = re.search(r"\* What went wrong:\n(.*?)\* Try:", txt, re.S)
+              if m:
+                  ann("error", "what went wrong: " + m.group(1))
+              else:
+                  tail = [l for l in txt.splitlines() if "FAILURE:" in l or l.startswith("Execution failed")]
+                  if tail:
+                      ann("error", "failure line: " + " | ".join(tail[-3:]))
+              patterns = (
+                  (r"^e: .*", "kotlin", 3),
+                  (r"^(?:error\[E\d+\](?:\[[^\]]+\])?:|error: ).*", "rust", 3),
+                  (r".*(?:undefined reference to|cannot find -l).*", "link", 2),
+              )
+              for rx, label, n in patterns:
+                  hits = [l for l in txt.splitlines() if re.match(rx, l.strip())][:n]
+                  for hit in hits:
+                      ann("error", f"{label}: " + hit.strip())
+              env_hits = [l for l in txt.splitlines() if re.search(
+                  r"OutOfMemoryError|Java heap space|No space left on device|Killed"
+                  r"|has disappeared|exited unexpectedly|MaxMetaspaceSize", l)]
+              for hit in env_hits[:2]:
+                  ann("error", "environment: " + hit.strip())
+
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write(f"## camera dev APK build\n\nexit `{code}`\n\n")
+                  failed = [l.strip("> ") for l in txt.splitlines() if " FAILED" in l or "FAILURE:" in l]
+                  if failed:
+                      fh.write("Failing tasks:\n\n```\n" + "\n".join(failed[:20]) + "\n```\n\n")
+                  apks = list(dict.fromkeys(l.strip() for l in txt.splitlines() if l.strip().endswith(".apk")))[:10]
+                  if apks:
+                      fh.write("APKs:\n\n```\n" + "\n".join(apks) + "\n```\n\n")
+                  fh.write("Last 80 log lines:\n\n```\n" + "\n".join(txt.splitlines()[-80:]) + "\n```\n")
+
+          PYEOF
+          python3 /tmp/report.py
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gradle-build-log
+          path: /tmp/gradle-build.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7
