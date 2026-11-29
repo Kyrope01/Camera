@@ -104,10 +104,17 @@ pub struct Proj {
     pub rinv: Matrix3<f64>,
     pub k: Matrix3<f64>,
     pub scale: f64,
+    /// Rectilinear (perspective / pinhole) output instead of spherical
+    /// (equirectangular). The output is a plain photo: u = scale·X/Z,
+    /// v = scale·Y/Z in the output camera frame (all cameras are rebased so
+    /// the grid center looks down +Z first — see `rebase_to_mean_axis`).
+    /// Rays behind the output plane map to NaN and are skipped by bounds
+    /// walks; `backward` returns None for them.
+    pub perspective: bool,
 }
 
 impl Proj {
-    pub fn new(k: &Matrix3<f64>, r: &Matrix3<f64>, scale: f64) -> Option<Proj> {
+    pub fn new(k: &Matrix3<f64>, r: &Matrix3<f64>, scale: f64, perspective: bool) -> Option<Proj> {
         let k_inv = k.try_inverse()?;
         let rinv = r.transpose();
         Some(Proj {
@@ -116,14 +123,25 @@ impl Proj {
             rinv,
             k: *k,
             scale,
+            perspective,
         })
     }
 
-    /// source (x,y) -> sphere (u,v). Spherical handles large vertical FOV (tall
-    /// frames) far better than cylindrical. (OpenCV SphericalProjector::mapForward)
+    /// source (x,y) -> output (u,v). Spherical handles large vertical FOV (tall
+    /// frames) far better than a naive planar map. (OpenCV SphericalProjector::mapForward)
     /// u = scale*atan2(x_,z_) v = scale*(PI-acos(y_/norm))
+    /// Perspective (pinhole): u = scale*x_/z_, v = scale*y_/z_ — the same
+    /// mapping a camera sensor performs, so the stitched result reads like a
+    /// single rectilinear photo. Rays with z ≤ 0 are behind the output plane:
+    /// NaN so bounds walks ignore them.
     pub fn forward(&self, x: f64, y: f64) -> (f64, f64) {
         let p = self.r_kinv * Vector3::new(x, y, 1.0);
+        if self.perspective {
+            if p.z <= 1e-9 {
+                return (f64::NAN, f64::NAN);
+            }
+            return (self.scale * p.x / p.z, self.scale * p.y / p.z);
+        }
         let u = self.scale * p.x.atan2(p.z);
         let denom = (p.x * p.x + p.y * p.y + p.z * p.z).sqrt();
         let ww = if denom > 1e-12 { p.y / denom } else { 0.0 };
@@ -131,15 +149,20 @@ impl Proj {
         (u, v)
     }
 
-    /// sphere (u,v) -> source (x,y); None if behind the camera.
+    /// output (u,v) -> source (x,y); None if behind the camera.
     /// Matches OpenCV mapBackward inverse trig with k_rinv.
+    /// Perspective inverse: the output ray is (u/scale, v/scale, 1) in the
+    /// rebased world frame; K·Rᵀ·ray gives the source pixel when it lands
+    /// in front of the frame (p.z > 0).
     pub fn backward(&self, u: f64, v: f64) -> Option<(f64, f64)> {
         let uu = u / self.scale;
         let vv = v / self.scale;
-        let sinv = (std::f64::consts::PI - vv).sin();
-        let x_ = sinv * uu.sin();
-        let y_ = (std::f64::consts::PI - vv).cos();
-        let z_ = sinv * uu.cos();
+        let (x_, y_, z_) = if self.perspective {
+            (uu, vv, 1.0)
+        } else {
+            let sinv = (std::f64::consts::PI - vv).sin();
+            (sinv * uu.sin(), (std::f64::consts::PI - vv).cos(), sinv * uu.cos())
+        };
         let p = self.k_rinv * Vector3::new(x_, y_, z_);
         if p.z > 0.0 {
             Some((p.x / p.z, p.y / p.z))
@@ -194,6 +217,13 @@ fn tile_bounds(proj: &Proj, w: usize, h: usize) -> (f64, f64, f64, f64) {
     // Then computes image point x_ = K*x/y? Wait code: x_= (k0*x + k1*y)/z + k2 etc.
     // That's projection of world ray (x,y,z) onto image via K*R^T? Let's implement same.
 
+    // Perspective has no poles (finite everywhere with z > 0); the pole
+    // extension below is spherical-only. Perspective callers clip to the
+    // 4:3 compose window instead.
+    if proj.perspective {
+        return (u0, v0, u1, v1);
+    }
+
     // north pole test vector (rinv second column)
     let rx = proj.rinv[(0, 1)];
     let ry = proj.rinv[(1, 1)];
@@ -233,8 +263,8 @@ fn tile_bounds(proj: &Proj, w: usize, h: usize) -> (f64, f64, f64, f64) {
 
 /// Cheap (u,v) bounds of a warped image (border walk only, no pixels), for
 /// sizing the output canvas before committing to a full warp.
-pub fn warped_bounds(fw: usize, fh: usize, k: &Matrix3<f64>, r: &Matrix3<f64>, scale: f64) -> Option<(f64, f64, f64, f64)> {
-    let p = Proj::new(k, r, scale)?;
+pub fn warped_bounds(fw: usize, fh: usize, k: &Matrix3<f64>, r: &Matrix3<f64>, scale: f64, perspective: bool) -> Option<(f64, f64, f64, f64)> {
+    let p = Proj::new(k, r, scale, perspective)?;
     let b = tile_bounds(&p, fw, fh);
     if b.0.is_finite() && b.1.is_finite() && b.2.is_finite() && b.3.is_finite() {
         Some(b)
@@ -298,11 +328,23 @@ fn sample_reflect_101(frame: &Rgba, fx: f32, fy: f32) -> Option<[f32; 4]> {
 /// Warp one image onto the sphere with camera intrinsics `k`/rotation `r` and
 /// warp `scale`. Mirrors SphericalWarper::warp (buildMaps + remap) with
 /// BORDER_REFLECT_101 sampling (not clamp) and pole ROI already handled in tile_bounds.
-pub fn warp_one(frame: &Rgba, k: &Matrix3<f64>, r: &Matrix3<f64>, scale: f64) -> Option<WarpedTile> {
-    let p = Proj::new(k, r, scale)?;
-    let (u0, v0, u1, v1) = tile_bounds(&p, frame.w, frame.h);
+pub fn warp_one(frame: &Rgba, k: &Matrix3<f64>, r: &Matrix3<f64>, scale: f64, perspective: bool, clip: Option<(i32, i32, i32, i32)>) -> Option<WarpedTile> {
+    let p = Proj::new(k, r, scale, perspective)?;
+    let (mut u0, mut v0, mut u1, mut v1) = tile_bounds(&p, frame.w, frame.h);
     if !u0.is_finite() || !u1.is_finite() {
         return None;
+    }
+    // Intersect with the clip window (the native-ratio compose canvas) before
+    // allocating: unclipped tiles can blow up (spherical poles) or cover
+    // far more canvas than the output needs.
+    if let Some((cu0, cv0, cu1, cv1)) = clip {
+        u0 = u0.max(cu0 as f64);
+        v0 = v0.max(cv0 as f64);
+        u1 = u1.min(cu1 as f64);
+        v1 = v1.min(cv1 as f64);
+        if u1 < u0 || v1 < v0 {
+            return None;
+        }
     }
     let cx = u0.floor() as i32;
     let cy = v0.floor() as i32;
@@ -311,21 +353,32 @@ pub fn warp_one(frame: &Rgba, k: &Matrix3<f64>, r: &Matrix3<f64>, scale: f64) ->
     if tw > 20000 || th > 20000 {
         return None;
     }
+    let fw = frame.w as f64;
+    let fh = frame.h as f64;
     let mut img = Rgba::new(tw, th);
     for ty in 0..th {
         for tx in 0..tw {
             let u = (cx + tx as i32) as f64;
             let v = (cy + ty as i32) as f64;
             if let Some((sx, sy)) = p.backward(u, v) {
-                // Use reflect_101 sampling for spherical quality like OpenCV INTER_LINEAR BORDER_REFLECT
-                if let Some(c) = sample_reflect_101(frame, sx as f32, sy as f32) {
-                    if c[3] >= 8.0 {
-                        img.set(tx, ty, [
-                            c[0].round().clamp(0.0, 255.0) as u8,
-                            c[1].round().clamp(0.0, 255.0) as u8,
-                            c[2].round().clamp(0.0, 255.0) as u8,
-                            255,
-                        ]);
+                // Only fill pixels whose source point lands on (or one
+                // sub-pixel around) the frame. The tile is the projected
+                // border's bounding box, so its corners fall outside the
+                // true projection — reflecting those would smear mirrored
+                // edge content into the mosaic and fool the content crop.
+                // One pixel of BORDER_REFLECT_101 stays allowed so frame
+                // edges blend seamlessly where tiles overlap.
+                if sx > -1.0 && sy > -1.0 && sx <= fw && sy <= fh {
+                    // Use reflect_101 sampling for spherical quality like OpenCV INTER_LINEAR BORDER_REFLECT
+                    if let Some(c) = sample_reflect_101(frame, sx as f32, sy as f32) {
+                        if c[3] >= 8.0 {
+                            img.set(tx, ty, [
+                                c[0].round().clamp(0.0, 255.0) as u8,
+                                c[1].round().clamp(0.0, 255.0) as u8,
+                                c[2].round().clamp(0.0, 255.0) as u8,
+                                255,
+                            ]);
+                        }
                     }
                 }
             }
@@ -351,12 +404,32 @@ mod sphere_host_tests {
     fn proj_center_round_trips() {
         let k = k_matrix(800.0, 320.0, 240.0);
         let r = Matrix3::identity();
-        let proj = Proj::new(&k, &r, 800.0).expect("proj");
+        let proj = Proj::new(&k, &r, 800.0, false).expect("proj");
         let (u, v) = proj.forward(320.0, 240.0);
         assert!(u.is_finite() && v.is_finite());
         let (x, y) = proj.backward(u, v).expect("backward");
         assert!((x - 320.0).abs() < 1e-6, "x {x}");
         assert!((y - 240.0).abs() < 1e-6, "y {y}");
+    }
+
+    #[test]
+    fn perspective_center_round_trips_and_matches_pinhole() {
+        let k = k_matrix(800.0, 320.0, 240.0);
+        let r = Matrix3::identity();
+        let proj = Proj::new(&k, &r, 800.0, true).expect("proj");
+        let (u, v) = proj.forward(320.0, 240.0);
+        assert!(u.is_finite() && v.is_finite());
+        let (x, y) = proj.backward(u, v).expect("backward");
+        assert!((x - 320.0).abs() < 1e-6, "x {x}");
+        assert!((y - 240.0).abs() < 1e-6, "y {y}");
+        // Off-centre source pixel: u = scale·X/Z with X = (x-ppx)/f.
+        let (u2, v2) = proj.forward(480.0, 240.0);
+        assert!((u2 - 800.0 * 160.0 / 800.0).abs() < 1e-9, "u {u2}");
+        assert!(v2.abs() < 1e-9, "v {v2}");
+        // Far off-frame output coordinates map far outside the source
+        // (warp_one's in-frame gate turns those pixels transparent).
+        let (sx, _) = proj.backward(-4000.0, 0.0).expect("ray in front");
+        assert!(sx < -1000.0, "sx {sx}");
     }
 }
 

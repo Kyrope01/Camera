@@ -1,7 +1,0 @@
-  ARC      
-CAR   P    
-A BRA R B  
-B   R A R P
-   CAPYBARA
-    B   Y R
-          A

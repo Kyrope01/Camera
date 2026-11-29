@@ -1,7 +1,0 @@
-  D  EDGE 
-  O D I   
-G GEODETIC
-ODE I T   
-D  ETC    
-          
-   DOC    

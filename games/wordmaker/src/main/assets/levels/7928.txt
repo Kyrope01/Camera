@@ -1,8 +1,0 @@
-         H
-     LAB A
-    B  L C
-  HOLDBACK
-  A O  C  
-C L C  K  
-ADO       
-D         

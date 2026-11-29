@@ -122,8 +122,47 @@ fn build_compose_masks_empty_input_gives_empty_masks() {
 
 #[test]
 fn stitch_panorama_degenerate_inputs_return_none_or_single_frame() {
-    assert!(stitch_panorama(&[], &[], &[]).is_none());
-    assert!(stitch_panorama(&[vec![1, 2, 3]], &[0.0], &[0.0]).is_none(), "bad JPEG");
-    assert!(estimate_pano(&[vec![1, 2, 3]], &[0.0], &[0.0]).is_none(), "needs >= 2 frames");
-    assert!(estimate_pano(&[], &[], &[]).is_none());
+    assert!(stitch_panorama(&[], &[], &[], false).is_none());
+    assert!(stitch_panorama(&[vec![1, 2, 3]], &[0.0], &[0.0], false).is_none(), "bad JPEG");
+    assert!(estimate_pano(&[vec![1, 2, 3]], &[0.0], &[0.0], false).is_none(), "needs >= 2 frames");
+    assert!(estimate_pano(&[], &[], &[], false).is_none());
+}
+
+#[test]
+fn perspective_window_fits_native_ratio_inside_union_and_caps_area() {
+    // Three identical forward cameras: the union is one frame's projected
+    // bounds; the window must be ~4:3, inside the pixel budget, and leave
+    // the scale untouched when no cap is needed.
+    let cams = vec![cam(1000.0); 3];
+    let (u0, v0, u1, v1, scale) = perspective_window(&cams, 640, 480, 1000.0).expect("window");
+    let w = (u1 - u0 + 1) as f64;
+    let h = (v1 - v0 + 1) as f64;
+    assert!(w * h <= COMPOSE_MAX_PIXELS, "area {} over budget", w * h);
+    assert!((w / h - 4.0 / 3.0).abs() < 0.02, "aspect {}", w / h);
+    assert_eq!(scale, 1000.0, "small window must not rescale");
+    assert!(u1 > u0 && v1 > v0);
+    // A portrait frame (taller union) gets the transposed ratio, not a
+    // landscape band sliced out of the middle.
+    let (p0, p1, p2, p3, _) = perspective_window(&cams, 480, 640, 1000.0).expect("portrait window");
+    let pw = (p2 - p0 + 1) as f64;
+    let ph = (p3 - p1 + 1) as f64;
+    assert!((pw / ph - 3.0 / 4.0).abs() < 0.02, "portrait aspect {}", pw / ph);
+}
+
+#[test]
+fn crop_to_native_ratio_center_crops_exact_ratio() {
+    // 800x600 is already 4:3: untouched.
+    let same = crop_to_native_ratio(Rgba::new(800, 600));
+    assert_eq!((same.w, same.h), (800, 600));
+    // Too wide: width trims to h*4/3, centered.
+    let wide = crop_to_native_ratio(Rgba::new(900, 600));
+    assert_eq!((wide.w, wide.h), (800, 600));
+    // Landscape but too tall: height trims to w*3/4, centered.
+    let tall = crop_to_native_ratio(Rgba::new(800, 700));
+    assert_eq!((tall.w, tall.h), (800, 600));
+    // Portrait images crop against 3:4 instead.
+    let portrait = crop_to_native_ratio(Rgba::new(600, 800));
+    assert_eq!((portrait.w, portrait.h), (600, 800));
+    let portrait_wide = crop_to_native_ratio(Rgba::new(700, 800));
+    assert_eq!((portrait_wide.w, portrait_wide.h), (600, 800));
 }

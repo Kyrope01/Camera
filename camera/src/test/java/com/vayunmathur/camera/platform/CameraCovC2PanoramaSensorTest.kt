@@ -62,7 +62,7 @@ class CameraCovC2PanoramaSensorTest {
         val engine = PanoramaEngine(context)
         var completed = false
         engine.onSweepComplete = { completed = true }
-        engine.startSweep(fullSphere = false)
+        engine.startSweep(grid = false)
         assertTrue(engine.isSweeping.value)
         assertEquals(12, engine.guideDots.value.size)
 

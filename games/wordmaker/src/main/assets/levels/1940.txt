@@ -1,9 +1,0 @@
- AIR      
-   O   A E
-   AVOIDER
-VOID   O A
- V   V R  
- A DRIVE  
-     D    
-   DOER   
-     O    

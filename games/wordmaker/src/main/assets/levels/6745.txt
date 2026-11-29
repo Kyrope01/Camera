@@ -1,8 +1,0 @@
-  ADD      
-  N     M  
-  DEMANDER 
-    A   N R
-DREAD D DNA
-A   DEED  M
-RNA E A    
-E   N N    

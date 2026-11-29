@@ -4,9 +4,9 @@ package com.vayunmathur.camera.platform
 internal const val ZOOM_LOCK_RATIO = 1f
 
 /**
- * True for the modes whose capture is stitched from analysis frames
- * (PANORAMA / PHOTOSPHERE — the "Sphere" mode of the UI). Stitch
- * registration assumes every input frame shares the 1x field of view, so
+ * True for the multi-frame stitched modes (PANORAMA and PHOTOSPHERE — the UI's
+ * "Gigapixel" capture). Stitch registration assumes every input frame shares
+ * the 1x field of view, so
  * these modes ignore the stored zoom ratio entirely: entering one applies
  * [ZOOM_LOCK_RATIO] to the live session, and leaving one resumes the
  * stored ratio (it is never overwritten while locked — see

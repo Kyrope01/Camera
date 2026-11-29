@@ -1,9 +1,0 @@
-    ODE    
-     H  H  
-     O  O  
-   COWSHED 
-H  H  H  O 
-O  ECHO  S 
-SHOW  E SEW
-E       H  
-        E  

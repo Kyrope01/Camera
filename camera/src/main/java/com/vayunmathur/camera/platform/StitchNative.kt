@@ -16,8 +16,12 @@ import java.nio.ByteBuffer
 object StitchNative {
     val isAvailable: Boolean = NativeLoader.load("camera_stitch", "StitchNative")
 
-    /** Opens a stitch session. [sphere] selects full-sphere vs flat panorama. */
-    external fun newSession(sphere: Boolean): Long
+    /**
+     * Opens a stitch session. [projection] selects the output geometry:
+     * `0` = equirectangular flat panorama ring, `1` = perspective
+     * (rectilinear) grid — the Gigapixel mode's plain-photo output.
+     */
+    external fun newSession(projection: Int): Long
 
     /** Adds one JPEG-compressed frame with its gyro orientation (degrees). Decoded on demand at stitch time. */
     external fun addFrame(handle: Long, jpeg: ByteArray, yaw: Float, pitch: Float, roll: Float)

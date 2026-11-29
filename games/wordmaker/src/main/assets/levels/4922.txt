@@ -1,8 +1,0 @@
-G P      
-O H      
-SHIP  P O
-H  R  R I
- SHOPGIRL
- H G  G  
-HOI      
- P       

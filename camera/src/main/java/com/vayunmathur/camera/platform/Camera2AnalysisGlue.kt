@@ -11,7 +11,8 @@ import com.vayunmathur.camera.platform.camera2.AnalysisFrame
  * - PHOTO modes: [PhotoAnalyzer.onAnalysisFrame] (luma + QR + Motion
  *   Photo copies from planes/bitmaps),
  * - PORTRAIT: the bokeh segmenter over converted bitmaps,
- * - PANORAMA/PHOTOSPHERE: `PanoramaEngine.offerFrame` bitmaps,
+ * - PANORAMA: `PanoramaEngine.offerFrame` bitmaps (PHOTOSPHERE/Gigapixel
+ *   shoots full-resolution stills per grid dot, so it installs no sink),
  * - VIDEO modes: the Y-plane motion grid,
  * - SLOW_MO / NIGHT extension: no sink (null).
  *

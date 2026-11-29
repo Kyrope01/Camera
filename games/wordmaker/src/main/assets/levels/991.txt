@@ -1,9 +1,0 @@
-E     
-S  P  
-PUSHY 
-Y  Y  
- PUSH 
-   I Y
-   Q U
- EQUIP
-   E  

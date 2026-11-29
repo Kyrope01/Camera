@@ -142,7 +142,7 @@ internal fun CameraScreenEffects(
             cameraMode == CameraMode.PORTRAIT -> {
                 // Bokeh sink lifecycle (create/close) managed by DisposableEffect below.
             }
-            cameraMode == CameraMode.PANORAMA || cameraMode == CameraMode.PHOTOSPHERE -> {
+            cameraMode == CameraMode.PANORAMA -> {
                 state.maskBitmap = null
                 // Converted bitmaps off the Camera2 analysis stream;
                 // offerFrame takes ownership and recycles undelivered
@@ -152,6 +152,13 @@ internal fun CameraScreenEffects(
                         viewModel.panoramaEngine.offerFrame(bmp, frame.rotationDegrees)
                     }
                 }
+            }
+            cameraMode == CameraMode.PHOTOSPHERE -> {
+                // Gigapixel captures a full-resolution still per grid dot, so
+                // the analysis stream has nothing to feed — no sink, no
+                // per-frame bitmap conversion while sweeping.
+                state.maskBitmap = null
+                viewModel.setAnalysisSink(null)
             }
             state.isVideoType -> {
                 state.maskBitmap = null

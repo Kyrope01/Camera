@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="theme">テーマ</string>
-    <string name="theme_light">ライト</string>
-    <string name="theme_dark">ダーク</string>
-    <string name="reload">再読み込み</string>
-    <string name="new_folder">新しいフォルダ</string>
-</resources>

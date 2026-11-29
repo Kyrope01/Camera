@@ -62,23 +62,47 @@ class GpuStitcherMathTest {
         assertNull(GpuStitcher.composite(est, emptyList()))
     }
 
-    @Test fun forwardMapsPrincipalPointToEquatorCentre() {
-        val cam = GpuStitcher.FrameCam(
-            0, 500.0, 40.0, 30.0,
-            doubleArrayOf(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0), 1f,
-        )
+    private val identityCam = GpuStitcher.FrameCam(
+        0, 500.0, 40.0, 30.0,
+        doubleArrayOf(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0), 1f,
+    )
+
+    private fun forward(
+        cam: GpuStitcher.FrameCam, scale: Double, x: Double, y: Double, perspective: Boolean,
+    ): DoubleArray {
         val m = GpuStitcher::class.java.getDeclaredMethod(
             "forward", GpuStitcher.FrameCam::class.java,
             Double::class.javaPrimitiveType, Double::class.javaPrimitiveType, Double::class.javaPrimitiveType,
+            Boolean::class.javaPrimitiveType,
         ).apply { isAccessible = true }
-        val uv = m.invoke(GpuStitcher, cam, 300.0, 40.0, 30.0) as DoubleArray
+        return m.invoke(GpuStitcher, cam, scale, x, y, perspective) as DoubleArray
+    }
+
+    @Test fun forwardMapsPrincipalPointToEquatorCentre() {
+        val uv = forward(identityCam, 300.0, 40.0, 30.0, perspective = false)
         assertEquals(0.0, uv[0], 1e-9) // atan2(0,1)
         assertEquals(300.0 * Math.PI / 2, uv[1], 1e-6) // py=0 -> pi - acos(0) = pi/2
         // Point above centre (smaller y) tilts the ray up: under this
         // convention v = scale*(pi - acos(py/|p|)) shrinks below pi/2*scale.
-        val up = m.invoke(GpuStitcher, cam, 300.0, 40.0, 0.0) as DoubleArray
+        val up = forward(identityCam, 300.0, 40.0, 0.0, perspective = false)
         assertTrue(up[1] < uv[1])
         assertTrue(abs(up[0]) < 1e-9)
+    }
+
+    @Test fun forwardPerspectiveIsThePinholeMap() {
+        // Rectilinear output: u = scale·X/Z, v = scale·Y/Z, exactly the sensor's
+        // own projection — so the principal point lands at the canvas origin and
+        // the map stays linear across the frame (no equirectangular stretch).
+        val centre = forward(identityCam, 300.0, 40.0, 30.0, perspective = true)
+        assertEquals(0.0, centre[0], 1e-9)
+        assertEquals(0.0, centre[1], 1e-9)
+        val corner = forward(identityCam, 300.0, 0.0, 0.0, perspective = true)
+        assertEquals(-24.0, corner[0], 1e-9) // 300·((0-40)/500)
+        assertEquals(-18.0, corner[1], 1e-9) // 300·((0-30)/500)
+        // The midpoint maps to the midpoint: straight lines stay straight.
+        val mid = forward(identityCam, 300.0, 20.0, 15.0, perspective = true)
+        assertEquals(corner[0] / 2, mid[0], 1e-9)
+        assertEquals(corner[1] / 2, mid[1], 1e-9)
     }
 
     @Test fun contentRectFindsLargestOpaqueRectangle() {

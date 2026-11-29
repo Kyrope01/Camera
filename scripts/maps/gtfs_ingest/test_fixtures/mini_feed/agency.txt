@@ -1,2 +1,0 @@
-agency_id,agency_name,agency_url,agency_timezone
-MINI,Mini Transit,https://example.invalid,America/Los_Angeles

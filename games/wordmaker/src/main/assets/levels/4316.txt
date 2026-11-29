@@ -1,6 +1,0 @@
-B  GRUB H 
-AGO   O O 
-R R R U R 
-  BROUGHAM
-    B H  O
-         B

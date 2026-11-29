@@ -11,6 +11,7 @@ use crate::estimator::estimate_cameras;
 use crate::exposure::compensate;
 use crate::features::{detect_and_describe, Features};
 use crate::imgbuf::{to_gray, Rgba};
+use crate::linalg::{Matrix3, Vector3};
 use crate::matching::{biggest_component, match_all, MatchInfo};
 use crate::seam::seam_masks;
 use crate::sphere::{warp_one, warped_bounds, WarpedTile};
@@ -25,7 +26,7 @@ const FAST_THRESHOLD: i32 = 20; // ORB default 20, was 12 – matches OpenCV
 pub const CONF_THRESH: f64 = 0.3;
 const MATCH_MAX_ANGLE: f32 = 55.0; // match frames within this gyro separation (deg) – custom optimization for mobile sphere grid
 const REG_MEGAPIXELS: f64 = 0.6; // registration resolution (like OpenCV's registr_resol_)
-const COMPOSE_MAX_PIXELS: f64 = 8_000_000.0; // cap output canvas area (bounds warp+blend cost/memory)
+const COMPOSE_MAX_PIXELS: f64 = 16_000_000.0; // cap output canvas area (bounds warp+blend cost/memory)
 const SEAM_MAX_PIXELS: f64 = 100_000.0; // seam/exposure canvas area (OpenCV seam_est_resol_ = 0.1 MP)
 
 fn remap_matches(matches: Vec<MatchInfo>, kept: &[usize]) -> Vec<MatchInfo> {
@@ -104,12 +105,137 @@ fn median_f32(vals: &[f32]) -> f32 {
     }
 }
 
+/// Rebase every camera with one common rotation so the mean optical axis
+/// points down +Z and the mean "right" lies along +X. This is a pure rotation
+/// of the whole set (mutual geometry stays intact); the perspective output
+/// camera becomes identity at the *center* of the grid, independent of
+/// capture order or the estimator's MST root, so distortion is symmetric and
+/// the native-ratio window lands around the actual content.
+fn rebase_to_mean_axis(cams: &mut [CameraParams]) {
+    if cams.is_empty() {
+        return;
+    }
+    let mut axis = Vector3::<f64>::zeros();
+    let mut right = Vector3::<f64>::zeros();
+    for c in cams.iter() {
+        axis = axis + c.r.column(2).into_owned();
+        right = right + c.r.column(0).into_owned();
+    }
+    if axis.norm() < 1e-9 || right.norm() < 1e-9 {
+        return;
+    }
+    axis = axis / axis.norm();
+    // Mean right, projected into the plane perpendicular to the axis.
+    let perp = right - axis * right.dot(&axis);
+    if perp.norm() < 1e-9 {
+        return;
+    }
+    let perp = perp / perp.norm();
+    // Right-handed frame: perp × up = axis  ⇒  up = axis × perp.
+    let up = axis.cross(&perp);
+    // R_outᵀ has rows [perp, up, axis]; rebasing is c.r ← R_outᵀ · c.r.
+    let r_out_t = Matrix3::from_rows(&[perp.transpose(), up.transpose(), axis.transpose()]);
+    for c in cams.iter_mut() {
+        c.r = r_out_t * c.r;
+    }
+}
+
+/// Perspective compose window: union of the projected frames at `scale`,
+/// cropped to the largest rectangle of the sensor's native ratio *inside* that
+/// union — 4:3, or 3:4 when the union is taller than wide, so a portrait sweep
+/// is not trimmed to a landscape band. No black bars: only the union's
+/// off-ratio slack is cut. Then shrunk (scale and window together) until the
+/// area fits the pixel budget. Returns the inclusive
+/// integer window `(u0, v0, u1, v1)` and the committed scale; `u1 - u0 + 1` is
+/// the canvas width, matching what the clipped CPU tiles and the GPU mesh both
+/// cover.
+fn perspective_window(
+    cams: &[CameraParams],
+    full_w: usize,
+    full_h: usize,
+    mut scale: f64,
+) -> Option<(i32, i32, i32, i32, f64)> {
+    for _ in 0..4 {
+        let (mut bx0, mut by0, mut bx1, mut by1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for c in cams.iter() {
+            if let Some((u0, v0, u1, v1)) = warped_bounds(full_w, full_h, &c.k(), &c.r, scale, true) {
+                bx0 = bx0.min(u0);
+                by0 = by0.min(v0);
+                bx1 = bx1.max(u1);
+                by1 = by1.max(v1);
+            }
+        }
+        // Rejects non-finite bounds *and* the "no camera produced bounds"
+        // case (bx0/bx1 still at their MAX/MIN sentinels).
+        if !bx0.is_finite() || !by0.is_finite() || !bx1.is_finite() || !by1.is_finite() || !(bx1 > bx0) || !(by1 > by0) {
+            return None;
+        }
+        let bw = bx1 - bx0;
+        let bh = by1 - by0;
+        // Target ratio in the union's own orientation: a portrait sweep produces a
+        // tall union, and forcing a landscape 4:3 on it would cut the top and
+        // bottom rows instead of the empty sides.
+        let (rw, rh) = if bw >= bh { (4.0, 3.0) } else { (3.0, 4.0) };
+        let (cw, ch) = if bw * rh > bh * rw {
+            // Union wider than the target: keep the full height, trim the sides.
+            (bh * rw / rh, bh)
+        } else {
+            // Union taller than the target: keep the full width, trim top/bottom.
+            (bw, bw * rh / rw)
+        };
+        let cu = (bx0 + bx1) / 2.0;
+        let cv = (by0 + by1) / 2.0;
+        let wu0 = (cu - cw / 2.0).floor() as i32;
+        let wv0 = (cv - ch / 2.0).floor() as i32;
+        let wu1 = (cu + cw / 2.0).ceil() as i32;
+        let wv1 = (cv + ch / 2.0).ceil() as i32;
+        if wu1 <= wu0 || wv1 <= wv0 {
+            return None;
+        }
+        let area = (wu1 - wu0 + 1) as f64 * (wv1 - wv0 + 1) as f64;
+        if area <= COMPOSE_MAX_PIXELS {
+            return Some((wu0, wv0, wu1, wv1, scale));
+        }
+        scale *= (COMPOSE_MAX_PIXELS / area).sqrt();
+    }
+    None
+}
+
+/// Center-crop to the sensor's native ratio (4:3 landscape, 3:4 portrait —
+/// whichever the image's own orientation calls for) so a perspective stitch
+/// reads like a normal camera photo. The window is already at that ratio, so
+/// this only trims rounding/coverage slack — never meaningful content.
+fn crop_to_native_ratio(img: Rgba) -> Rgba {
+    let (w, h) = (img.w as i64, img.h as i64);
+    if w < 1 || h < 1 {
+        return img;
+    }
+    let (rw, rh) = if w >= h { (4i64, 3i64) } else { (3, 4) };
+    let (tw, th) = if w * rh > h * rw {
+        (((h * rw) / rh).max(1), h)
+    } else {
+        (w, ((w * rh) / rw).max(1))
+    };
+    if tw >= w && th >= h {
+        return img;
+    }
+    let x0 = ((w - tw) / 2) as usize;
+    let y0 = ((h - th) / 2) as usize;
+    let mut out = Rgba::new(tw as usize, th as usize);
+    for y in 0..th as usize {
+        for x in 0..tw as usize {
+            out.set(x, y, img.get(x0 + x, y0 + y));
+        }
+    }
+    out
+}
+
 /// Registration-only path for the GPU compositor: runs the same low-res
 /// features → matching → estimate → bundle-adjust → wave-correct stages as
 /// [`stitch_panorama`], computes the compose canvas geometry, and returns
 /// per-frame camera solutions + a cheap exposure gain — **without** running the
 /// expensive per-pixel warp/seam/blend (those move to the GPU).
-pub fn estimate_pano(frames_jpeg: &[Vec<u8>], yaw: &[f32], pitch: &[f32]) -> Option<Estimate> {
+pub fn estimate_pano(frames_jpeg: &[Vec<u8>], yaw: &[f32], pitch: &[f32], perspective: bool) -> Option<Estimate> {
     let n = frames_jpeg.len();
     if n < 2 {
         return None;
@@ -162,46 +288,61 @@ pub fn estimate_pano(frames_jpeg: &[Vec<u8>], yaw: &[f32], pitch: &[f32]) -> Opt
         c.ppy = full_h as f64 / 2.0;
     }
 
+    // Perspective output: rebase the set so the output camera sits at the
+    // grid center (see rebase_to_mean_axis) before any bounds are computed.
+    if perspective {
+        rebase_to_mean_axis(&mut cams);
+    }
+
     // Choose the compose scale (bounded so the canvas stays within memory), the
     // same way stitch_panorama does, so GPU and CPU paths size the canvas alike.
     let mut scale = median_focal(&cams);
     if !scale.is_finite() || scale <= 1.0 {
         return None;
     }
-    let compose_area = {
-        let mut gx0 = f64::MAX;
-        let mut gy0 = f64::MAX;
-        let mut gx1 = f64::MIN;
-        let mut gy1 = f64::MIN;
+    let (canvas_w, canvas_h, gx0, gy0) = if perspective {
+        // Native-ratio window inside the union of the projected frames, capped
+        // to the pixel budget — same geometry stitch_panorama commits to.
+        let (wu0, wv0, wu1, wv1, s) = perspective_window(&cams, full_w, full_h, scale)?;
+        scale = s;
+        ((wu1 - wu0 + 1) as i64, (wv1 - wv0 + 1) as i64, wu0 as f64, wv0 as f64)
+    } else {
+        let compose_area = {
+            let mut bx0 = f64::MAX;
+            let mut by0 = f64::MAX;
+            let mut bx1 = f64::MIN;
+            let mut by1 = f64::MIN;
+            for c in cams.iter() {
+                if let Some((u0, v0, u1, v1)) = warped_bounds(full_w, full_h, &c.k(), &c.r, scale, false) {
+                    bx0 = bx0.min(u0);
+                    by0 = by0.min(v0);
+                    bx1 = bx1.max(u1);
+                    by1 = by1.max(v1);
+                }
+            }
+            (bx1 - bx0).max(1.0) * (by1 - by0).max(1.0)
+        };
+        if compose_area.is_finite() && compose_area > COMPOSE_MAX_PIXELS {
+            scale *= (COMPOSE_MAX_PIXELS / compose_area).sqrt();
+        }
+
+        // Final global bounds at the committed scale -> canvas geometry.
+        let (mut bx0, mut by0, mut bx1, mut by1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
         for c in cams.iter() {
-            if let Some((u0, v0, u1, v1)) = warped_bounds(full_w, full_h, &c.k(), &c.r, scale) {
-                gx0 = gx0.min(u0);
-                gy0 = gy0.min(v0);
-                gx1 = gx1.max(u1);
-                gy1 = gy1.max(v1);
+            if let Some((u0, v0, u1, v1)) = warped_bounds(full_w, full_h, &c.k(), &c.r, scale, false) {
+                bx0 = bx0.min(u0);
+                by0 = by0.min(v0);
+                bx1 = bx1.max(u1);
+                by1 = by1.max(v1);
             }
         }
-        (gx1 - gx0).max(1.0) * (gy1 - gy0).max(1.0)
-    };
-    if compose_area.is_finite() && compose_area > COMPOSE_MAX_PIXELS {
-        scale *= (COMPOSE_MAX_PIXELS / compose_area).sqrt();
-    }
-
-    // Final global bounds at the committed scale -> canvas geometry.
-    let (mut gx0, mut gy0, mut gx1, mut gy1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-    for c in cams.iter() {
-        if let Some((u0, v0, u1, v1)) = warped_bounds(full_w, full_h, &c.k(), &c.r, scale) {
-            gx0 = gx0.min(u0);
-            gy0 = gy0.min(v0);
-            gx1 = gx1.max(u1);
-            gy1 = gy1.max(v1);
+        if !bx0.is_finite() || !by0.is_finite() || !bx1.is_finite() || !by1.is_finite() {
+            return None;
         }
-    }
-    if !gx0.is_finite() || !gy0.is_finite() || !gx1.is_finite() || !gy1.is_finite() {
-        return None;
-    }
-    let canvas_w = ((gx1 - gx0).ceil() as i64 + 1).max(1);
-    let canvas_h = ((gy1 - gy0).ceil() as i64 + 1).max(1);
+        let w = ((bx1 - bx0).ceil() as i64 + 1).max(1);
+        let h = ((by1 - by0).ceil() as i64 + 1).max(1);
+        (w, h, bx0, by0)
+    };
 
     // Cheap per-frame exposure gain: pull each kept frame toward the median luma.
     let kept_lumas: Vec<f32> = kept.iter().map(|&i| lumas[i]).collect();
@@ -238,7 +379,7 @@ pub fn estimate_pano(frames_jpeg: &[Vec<u8>], yaw: &[f32], pitch: &[f32]) -> Opt
     })
 }
 
-pub fn stitch_panorama(frames_jpeg: &[Vec<u8>], yaw: &[f32], pitch: &[f32]) -> Option<Rgba> {
+pub fn stitch_panorama(frames_jpeg: &[Vec<u8>], yaw: &[f32], pitch: &[f32], perspective: bool) -> Option<Rgba> {
     let n = frames_jpeg.len();
     if n == 0 {
         return None;
@@ -297,6 +438,12 @@ pub fn stitch_panorama(frames_jpeg: &[Vec<u8>], yaw: &[f32], pitch: &[f32]) -> O
         c.ppy = full_h as f64 / 2.0;
     }
 
+    // Perspective output: rebase the set so the output camera sits at the
+    // grid center (see rebase_to_mean_axis) before any bounds are computed.
+    if perspective {
+        rebase_to_mean_axis(&mut cams);
+    }
+
     // 7) choose compose scale (bounded so the blend stays within memory), then
     // a much smaller seam-estimation scale (OpenCV's seam_est_resol_ ~= 0.1 MP):
     // exposure compensation and graph-cut seam finding run on tiny low-res warps,
@@ -306,13 +453,26 @@ pub fn stitch_panorama(frames_jpeg: &[Vec<u8>], yaw: &[f32], pitch: &[f32]) -> O
     if !scale.is_finite() || scale <= 1.0 {
         return None;
     }
-    let mut compose_area = {
+    // Perspective: native-ratio window inside the union of the projected frames (same
+    // geometry as estimate_pano so GPU and CPU paths agree). Tiles are clipped
+    // to the window (and its seam-scale counterpart) before blending; the
+    // scale is already capped inside perspective_window.
+    let window: Option<(i32, i32, i32, i32)> = if perspective {
+        let (wu0, wv0, wu1, wv1, s) = perspective_window(&cams, full_w, full_h, scale)?;
+        scale = s;
+        Some((wu0, wv0, wu1, wv1))
+    } else {
+        None
+    };
+    let mut compose_area = if let Some((wu0, wv0, wu1, wv1)) = window {
+        ((wu1 - wu0 + 1) as f64) * ((wv1 - wv0 + 1) as f64)
+    } else {
         let mut gx0 = f64::MAX;
         let mut gy0 = f64::MAX;
         let mut gx1 = f64::MIN;
         let mut gy1 = f64::MIN;
         for c in cams.iter() {
-            if let Some((u0, v0, u1, v1)) = warped_bounds(full_w, full_h, &c.k(), &c.r, scale) {
+            if let Some((u0, v0, u1, v1)) = warped_bounds(full_w, full_h, &c.k(), &c.r, scale, false) {
                 gx0 = gx0.min(u0);
                 gy0 = gy0.min(v0);
                 gx1 = gx1.max(u1);
@@ -321,11 +481,24 @@ pub fn stitch_panorama(frames_jpeg: &[Vec<u8>], yaw: &[f32], pitch: &[f32]) -> O
         }
         (gx1 - gx0).max(1.0) * (gy1 - gy0).max(1.0)
     };
-    if compose_area.is_finite() && compose_area > COMPOSE_MAX_PIXELS {
+    // The perspective window already capped the scale when it was built;
+    // only the bounds-based (equirect) path needs this second cap.
+    if window.is_none() && compose_area.is_finite() && compose_area > COMPOSE_MAX_PIXELS {
         scale *= (COMPOSE_MAX_PIXELS / compose_area).sqrt();
         compose_area = COMPOSE_MAX_PIXELS;
     }
     let seam_scale = (scale * (SEAM_MAX_PIXELS / compose_area).sqrt()).min(scale).max(1.0);
+    // Seam-scale clip: the same window in seam coordinates (both tiles are
+    // clipped proportionally, so the seam->compose mask mapping stays valid).
+    let seam_window: Option<(i32, i32, i32, i32)> = window.map(|(wu0, wv0, wu1, wv1)| {
+        let r = seam_scale / scale;
+        (
+            (wu0 as f64 * r).floor() as i32,
+            (wv0 as f64 * r).floor() as i32,
+            (wu1 as f64 * r).ceil() as i32,
+            (wv1 as f64 * r).ceil() as i32,
+        )
+    });
 
     // Decode each kept frame once (on demand), warp both the low-res seam tile and
     // the full-res compose tile from it, then drop the decoded frame — so at most a
@@ -335,8 +508,8 @@ pub fn stitch_panorama(frames_jpeg: &[Vec<u8>], yaw: &[f32], pitch: &[f32]) -> O
         .zip(cams.iter())
         .map(|(&i, c)| {
             let full = Rgba::from_jpeg(&frames_jpeg[i])?;
-            let seam = warp_one(&full, &c.k(), &c.r, seam_scale)?;
-            let comp = warp_one(&full, &c.k(), &c.r, scale)?;
+            let seam = warp_one(&full, &c.k(), &c.r, seam_scale, perspective, seam_window)?;
+            let comp = warp_one(&full, &c.k(), &c.r, scale, perspective, window)?;
             Some((seam, comp))
         })
         .collect::<Option<Vec<_>>>()?;
@@ -351,7 +524,9 @@ pub fn stitch_panorama(frames_jpeg: &[Vec<u8>], yaw: &[f32], pitch: &[f32]) -> O
         .map(|i| resize_gain(&seam_gains[i], seam_tiles[i].img.w, seam_tiles[i].img.h, tiles[i].img.w, tiles[i].img.h))
         .collect();
 
-    multiband_blend(&tiles, &masks, &gain_maps)
+    let blended = multiband_blend(&tiles, &masks, &gain_maps)?;
+    // Perspective output must read like a normal photo: exact native ratio.
+    Some(if perspective { crop_to_native_ratio(blended) } else { blended })
 }
 
 /// Build compose-resolution seam masks as a partition of the actual coverage:

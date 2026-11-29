@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
-    <string name="app_name">Relógio</string>
-    <string name="label_alarm">Alarme</string>
-    <string name="label_timer">Temporizador</string>
-    <string name="time_pm">PM</string>
-    <string name="time_am">AM</string>
-    <string name="header_total">Total</string>
-</resources>

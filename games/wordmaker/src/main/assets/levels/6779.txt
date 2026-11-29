@@ -1,9 +1,0 @@
- R      
-PAIR    
- I  D R 
-UNPAIRED
-  A N A 
-PRIDE D 
-  N R   
-  E     
-UNDER   

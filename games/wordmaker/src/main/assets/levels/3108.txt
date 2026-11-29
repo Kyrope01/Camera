@@ -1,9 +1,0 @@
-A          
-C B A      
-TRAIN C    
-I C T R    
-N T I A A  
-  R CABIN  
-  I     TIN
- CAIRN     
-  N        

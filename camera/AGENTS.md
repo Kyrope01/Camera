@@ -2,7 +2,7 @@
 
 > Scoped supplement. Global rules in root `AGENTS.md` apply. Stay inside `camera/` + allowed shared modules. Do not root-scan.
 
-_Install: ./install camera (dev by default)._
+_Build: `./gradlew :camera:assembleDev` (dev) / `./gradlew :camera:assembleRelease` (release)._
 - Gradle: :camera / dir: camera/
 - Package roots present: ui, domain, platform
 - Entry files: MainActivity.kt, Route.kt (`Route.Camera` / `Route.Settings`)

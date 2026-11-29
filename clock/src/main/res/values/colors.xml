@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <color name="clock_widget_background">@android:color/system_accent2_50</color>
-    <color name="clock_widget_hour">@android:color/system_accent2_700</color>
-    <color name="clock_widget_minute">@android:color/system_accent1_500</color>
-    <color name="clock_widget_second">@android:color/system_accent3_600</color>
-</resources>

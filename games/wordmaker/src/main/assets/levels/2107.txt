@@ -1,9 +1,0 @@
-       U  
-    BOND I
-  U O  O O
-  NOUN NUN
-  D N U   
- BONDING  
-G I I I   
-O N N O   
-DIG G NOD 

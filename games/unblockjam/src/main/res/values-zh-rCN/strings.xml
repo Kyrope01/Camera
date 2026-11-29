@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
-    <string name="level">谜题</string>
-    <string name="level_selector">谜题选择</string>
-    <string name="pack_selector">选择拼图包</string>
-    <string name="next_level">下一题</string>
-</resources>

@@ -1,9 +1,0 @@
-   P PAD  
-  READ    
-   R A  P 
-   V  PEAR
- EVADE  V 
- V D    E 
- E EVADER 
-ERE  P    
-    RED   

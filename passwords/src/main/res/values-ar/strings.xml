@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="hide">إخفاء</string>
-    <string name="show">إظهار</string>
-    <string name="app_name">كلمات المرور</string>
-    <string name="sync_now">زامن الآن</string>
-</resources>

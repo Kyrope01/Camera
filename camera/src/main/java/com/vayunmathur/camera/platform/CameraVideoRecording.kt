@@ -492,7 +492,9 @@ fun CameraViewModel.startPhotosphere() {
     if (panoramaEngine.isSweeping.value || panoramaEngine.isStitching.value || isCapturingMutable.value) return
     // Same 1x stitch-input lock as startPanorama (see there).
     activeCamera2Session?.setZoomRatio(ZOOM_LOCK_RATIO)
-    panoramaEngine.startSweep(fullSphere = true)
+    // Grid dots take full-resolution stills instead of preview frames.
+    installGigapixelStillSource()
+    panoramaEngine.startSweep(grid = true)
 }
 
 fun CameraViewModel.stopPhotosphere() = finishPanoramaSweep()
