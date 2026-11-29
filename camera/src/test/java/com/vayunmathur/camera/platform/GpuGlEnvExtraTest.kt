@@ -39,7 +39,8 @@ class GpuGlEnvExtraTest {
         val est = estimate()
         val mesh = cls.getDeclaredMethod(
             "buildFrameMesh", GpuStitcher.Estimate::class.java, GpuStitcher.FrameCam::class.java,
-        ).apply { isAccessible = true }.invoke(env, est, est.cams[0]) as java.nio.FloatBuffer
+            Boolean::class.javaPrimitiveType,
+        ).apply { isAccessible = true }.invoke(env, est, est.cams[0], true) as java.nio.FloatBuffer
         // (GRID+1)^2 vertices * 4 floats (ndc x/y + uv).
         assertEquals(49 * 49 * 4, mesh.capacity())
         mesh.rewind()
@@ -75,7 +76,8 @@ class GpuGlEnvExtraTest {
         val est = estimate()
         val result = env.javaClass.getDeclaredMethod(
             "render", GpuStitcher.Estimate::class.java, List::class.java,
-        ).apply { isAccessible = true }.invoke(env, est, listOf(ByteArray(16)))
+            Boolean::class.javaPrimitiveType,
+        ).apply { isAccessible = true }.invoke(env, est, listOf(ByteArray(16)), true)
         assertNull(result)
     }
 

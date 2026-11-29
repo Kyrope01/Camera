@@ -103,10 +103,10 @@ jobs:
             "build-tools;37.0.0" \
             "build-tools;36.0.0"
           do
-            sdkmanager --install "$pkg" --no-progress > /dev/null \
+            sdkmanager --install "$pkg" > /dev/null \
               || echo "::warning::sdkmanager failed for $pkg (AGP may fetch it itself)"
           done
-          sdkmanager --install "ndk;${NDK_VERSION}" --no-progress
+          sdkmanager --install "ndk;${NDK_VERSION}"
           test -x "$ANDROID_HOME/ndk/$NDK_VERSION/shader-tools/linux-x86_64/glslc" \
             || { echo "::error::NDK $NDK_VERSION (with glslc) is missing"; exit 1; }
 
@@ -143,6 +143,7 @@ jobs:
           echo "KOTLIN_DAEMON_JVMARGS=-Xmx1024m" >> "$GITHUB_ENV"
 
       - name: Build dev APK
+        id: build
         run: |
           set +e
           extra=""
@@ -159,9 +160,19 @@ jobs:
           exit "$code"
 
       - name: Report build result
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
-          [ -f /tmp/gradle-exit.env ] || printf 'GRADLE_EXIT=0\n' > /tmp/gradle-exit.env
+          # When the build step never ran (earlier step failed), derive the exit
+          # code from the step outcome — defaulting to 0 would report a failed
+          # run as a successful build.
+          if [ ! -f /tmp/gradle-exit.env ]; then
+            if [ "${{ steps.build.outcome }}" = "success" ]; then
+              printf 'GRADLE_EXIT=0\n' > /tmp/gradle-exit.env
+            else
+              printf 'GRADLE_EXIT=1\n' > /tmp/gradle-exit.env
+              printf 'build step outcome: %s\n' "${{ steps.build.outcome }}"
+            fi
+          fi
           # shellcheck disable=SC1091
           . /tmp/gradle-exit.env
           export GRADLE_EXIT

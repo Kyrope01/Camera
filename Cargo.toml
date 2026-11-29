@@ -166,28 +166,9 @@ rayon-core = "1.13.0"
 # nalgebra removed – camera now uses its own src/linalg.rs (see camera Cargo.toml)
 
 
-# --- BetoCore vendored crates (third_party/betocore) — Apache-2.0 ---
-# Local path crates (so `xxx.workspace = true` in vendored Cargo.tomls resolves)
-tilecodec = { path = "library/tilecodec/src/main/rust" }
-array_view = { path = "third_party/betocore/array_view" }
-array_ref = { path = "third_party/betocore/array_ref" }
-sink = { path = "third_party/betocore/sink" }
-ldt_tbc = { path = "third_party/betocore/ldt_tbc" }
-xts_aes = { path = "third_party/betocore/xts_aes" }
-ldt = { path = "third_party/betocore/ldt" }
-np_hkdf = { path = "third_party/betocore/np_hkdf" }
-ldt_np_adv = { path = "third_party/betocore/ldt_np_adv" }
-np_adv = { path = "third_party/betocore/np_adv" }
-rand_ext = { path = "third_party/betocore/rand_ext" }
-test_helper = { path = "third_party/betocore/test_helper" }
-test_vector_hkdf = { path = "third_party/betocore/test_vector_hkdf" }
-crypto_provider = { path = "third_party/betocore/crypto_provider", default-features = false }
-crypto_provider_default = { path = "third_party/betocore/crypto_provider_default", default-features = false }
-crypto_provider_rustcrypto = { path = "third_party/betocore/crypto_provider_rustcrypto" }
-ukey2_rs = { path = "third_party/betocore/ukey2_rs" }
-ukey2_proto = { path = "third_party/betocore/ukey2_proto" }
-ukey2_connections = { path = "third_party/betocore/ukey2_connections" }
-# crates.io deps required by vendored betocore crates (pins from nearby/Cargo.toml)
+# --- Pruned with the monorepo: the BetoCore vendored crates (third_party/betocore)
+# and library/tilecodec no longer exist, and no surviving workspace member
+# inherits them, so their path entries are gone. Do not re-add them. ---
 tinyvec = { version = "1.13.3", features = ["rustc_1_55"] }
 nom = { version = "8.0.0", default-features = false }
 strum = { version = "0.28.0", default-features = false }

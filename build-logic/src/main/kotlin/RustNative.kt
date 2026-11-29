@@ -573,19 +573,8 @@ fun Project.rustNativeLib(
                 .withPropertyName("workspaceLock")
             inputs.file(rootProject.file("rust-toolchain.toml")).withPathSensitivity(PathSensitivity.RELATIVE)
                 .withPropertyName("rustToolchain")
-            // Only rust third_party crates – avoid pulling third_party:nanojson java outputs (was implicit dep failure).
-            // jni is a crates.io dependency now, so Cargo.lock above covers it.
-            inputs.dir(rootProject.file("third_party/om-file-format-sys/src"))
-                .withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("omFfiSrc")
-            inputs.file(rootProject.file("third_party/om-file-format-sys/Cargo.toml"))
-                .withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("omFfiManifest")
-            inputs.file(rootProject.file("third_party/om-file-format-sys/build.rs"))
-                .withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("omFfiBuildRs")
-            inputs.dir(rootProject.file("third_party/om-file-format-sys/c"))
-                .withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("omFfiC")
-            // BetoCore vendored crates (Apache-2.0) — incremental builds track these like om-file-format-sys.
-            inputs.dir(rootProject.file("third_party/betocore"))
-                .withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("betocore")
+            // The prune dropped third_party/ (om-file-format-sys, betocore); no surviving crate
+            // uses them, so there is nothing to track here — Cargo.lock above covers jni.
             // Toolchain facts that shape the .so bytes but live in env/workingDir
             // (both @Internal on Exec), so they need explicit input properties.
             inputs.property("ndkVersion", NDK_VERSION)
@@ -746,19 +735,8 @@ fun Project.rustNativeLib(
                 .withPropertyName("hostWorkspaceLock")
             inputs.file(rootProject.file("rust-toolchain.toml")).withPathSensitivity(PathSensitivity.RELATIVE)
                 .withPropertyName("hostRustToolchain")
-            // Only rust third_party crates – avoid pulling third_party:nanojson java outputs (was implicit dep failure).
-            // jni is a crates.io dependency now, so Cargo.lock above covers it.
-            inputs.dir(rootProject.file("third_party/om-file-format-sys/src"))
-                .withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("hostOmFfiSrc")
-            inputs.file(rootProject.file("third_party/om-file-format-sys/Cargo.toml"))
-                .withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("hostOmFfiManifest")
-            inputs.file(rootProject.file("third_party/om-file-format-sys/build.rs"))
-                .withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("hostOmFfiBuildRs")
-            inputs.dir(rootProject.file("third_party/om-file-format-sys/c"))
-                .withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("hostOmFfiC")
-            // BetoCore vendored crates (Apache-2.0) — incremental builds track these like om-file-format-sys.
-            inputs.dir(rootProject.file("third_party/betocore"))
-                .withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("hostBetocore")
+            // The prune dropped third_party/ (om-file-format-sys, betocore); no surviving crate
+            // uses them, so there is nothing to track here — Cargo.lock above covers jni.
             // Host-toolchain facts that shape the lib bytes but live in env/workingDir
             // (both @Internal on Exec), so they need an explicit input property.
             // Deliberately NOT the NDK props: the host link must not see them.

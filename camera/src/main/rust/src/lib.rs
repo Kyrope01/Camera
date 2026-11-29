@@ -18,6 +18,8 @@ mod exposure;
 mod seam;
 mod blend;
 mod stitch;
+mod masks;
+mod perspective;
 mod night;
 mod raw_night;
 #[allow(dead_code)]

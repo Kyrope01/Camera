@@ -75,9 +75,14 @@ class PanoramaGridStillTest {
         return event
     }
 
-    /** One gyro sample turning the device [degreesPerSecond] in yaw for a second. */
+    /**
+     * One gyro sample turning the device [degreesPerSecond] in yaw for a second.
+     * The engine integrates `yawRate = -toDegrees(values[1])` (PanoramaEngine.onSensorChanged),
+     * so a rate of +N°/s about the y axis drives the sweep toward *negative* yaw —
+     * the sign the dot-0 comment below relies on.
+     */
     private fun yawAtRate(engine: PanoramaEngine, tsNs: Long, degreesPerSecond: Float) {
-        val radPerSec = Math.toRadians(-degreesPerSecond.toDouble()).toFloat()
+        val radPerSec = Math.toRadians(degreesPerSecond.toDouble()).toFloat()
         engine.onSensorChanged(gyroEvent(tsNs, 0f, radPerSec, 0f))
     }
 
